@@ -37,8 +37,14 @@ public:
   void microSpecialUnits(Runtime& rt) override;
 
 private:
+  BWAPI::TilePosition findBunkerTile(const Runtime& rt) const;
+  BWAPI::TilePosition findTurretTile(const Runtime& rt) const;
   void resumeAbandonedBuildings(Runtime& rt);
   void repairDamagedBuildings(Runtime& rt);
+  void manageBunkers(Runtime& rt);
+  void manageBasePerimeterMines(Runtime& rt);
+  void manageForwardMines(Runtime& rt);
+  void microWraiths(Runtime& rt);
 
   std::map<int, int> resumeTriedFrame_;
   std::map<int, int> repairTriedFrame_;
@@ -46,5 +52,9 @@ private:
   int lastVesselOrderFrame_;
   int lastVesselSpellFrame_;
   int lastMineFrame_;
+  int lastBaseMineFrame_;
+  int lastForwardMineFrame_;
+  int lastWraithOrderFrame_;
+  size_t wraithPatrolIdx_;
 };
 }  // namespace scai

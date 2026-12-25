@@ -478,6 +478,54 @@ exec.tick():
   - **反添油双编队（`strikeSquadIds_` vs `reserveUnits`）**：后方新造单位默认归入预备队驻守副矿外围或主矿高地隘口（`computeHomeGuardPos`），不再逐个穿过全图送死；仅在突击队尚在守卫点 16 格内，或预备队攒够完整增援波次（`>= 12` 人口，175+ 人口后期 `>= 8`）时整波并入突击队；突击队战损至 `< 5` 人口时自动撤回守卫点重组。
   - **高地迂回集群与决战集结（`StrikePhase`）**：远距离转移（`> 20` 格）按 14 格步长结合侧翼偏移（`strikeFlankSign_` 每波交替）挑选高地路径点推进；行军队形拉长或接敌 12–22 格前自动在高地 `Rally` 集结（硬超时 5–6s、冷却 12–15s，13 格内遇敌立即切 `Assault` 开打）；家里受袭时若预备队足以独自化解骚扰，前线突击队继续稳守高地不盲目回拉。
   - **状态输出与随军反隐对齐**：`sample()` 在突击队存活 ≥ 3 单位时以突击队重心作为 `armyCenter`（确保科学球/OB/领主跟随前线主战群）；`state.json` 新增 `strikePhase / strikeSupply / reserveSupply`。
+- 双研究并行、开局 7/10 农双弧探路与人族 4BB+5VF / 2:1:1 机械化（2026-12-26 第三十轮）：
+  - **空闲研究建筑检查（`hasIdleResearchBuilding`）**：`evalLeaf("research")` 改为校验存在空闲且未在研究的已完成母建筑，双工程湾（BE）与双军械库（VA）可真正并行攻防升级，且不会因单建筑忙碌饿死 `ChResearch`。
+  - **开局农民探路（`manageOpeningScouts`）**：7 农民派出 1 号探路农沿地图中心极角顺时针巡查未探起始点；`> 6` 人图在 10 农民时再派 2 号探路农逆时针扫描另一半地图。发现敌方建筑后锁定 `confirmedEnemyBase_` 并自动召回农民采矿（残血 HP ≤ 25 亦自动回撤），探路期间由 `isWorkerReserved` 保护不被建造/采矿抢占。
+  - **`plans/coop_terran.json` 升级**：双 `Terran_Engineering_Bay` 与双 `Terran_Armory`；`3VF`（1 车间，精确 1:2）后补 `4BB`、`4VF`、`5VF` 并于 `5VF` 后补第 2 座车间（2:3）；优先研究 `Tank_Siege_Mode` 与 `Spider_Mines`；2VF 起混出 `2 坦克 + 4 雷车 + 2 歌利亚`，全编 `雷车:坦克:歌利亚 = 2:1:1`（`8..16 / 4..8 / 4..8`）。
+  - **首兵营瞬时出枪兵**：`Executor::tick` 在基础兵营完工且 `armySupply < 4` 时不让非补人口建筑/研究预留卡住战斗单位训练；方案在 1BB 后紧跟 `trainUnit: Terran_Marine (count=4)` 并将发育线 `Terran_Engineering_Bay` 门控在学院之后（避免 10 农抢资源）。
+- 二矿攒钱预留与 1VF→2矿→2VF 节奏（2026-12-26 第三十一轮）：
+  - **`ChExpand` 主动预留矿石**：`evalLeaf("expand")` 只要存在可用 `expansionSites` 即发出需求（不再要求提前凑满 400 矿）；`Executor::tick` 在非 `defend`、非急补人口、且 `armySupply >= 6` 时把 `ChExpand` 排在非补人口 `ChBuild` 之前并预留 `expandReserveM`（暂停其余非补人口建筑/研究/训练抢矿，直至 400 矿派出开矿农民）。
+  - **`plans/coop_terran.json`**：将 `expand (targetCount=2)` 移至 `1VF`（+ 车间/雷达）之后、`3BB`/`2VF` 之前，严格实现 `1VF → 2矿 → 2VF`。
+  - **前期 3 雷车优先 + 枪兵:护士 3:1 + 火兵 ≤ 4**：三个分支先出 `3` 辆雷车再混出坦克（`3 雷车 → 2 坦克 → 6 雷车 → 2 歌利亚 → 2:1:1`）；兵营改为 `3:1` 阶梯（`7 枪兵→2 护士→12 枪兵→4 护士→16 枪兵→满编护士`），对虫族火兵严格封顶 **`≤ 4` 个**（仅用于烧狗）。
+- 集群相邻建筑防多农民扎堆抢造（2026-12-26 第三十二轮）：
+  - **根本原因**：`sample()` 与 `pendingBuildCost()` 此前用 `tileDist(u, pb.tile) <= 3.0` 判定新预留建筑是否已落基；人族贴边集群的兵营（4×3，纵向间距恰好 3.0）或补给站（3×2，间距 2.0/3.0）会误认相邻未完工母体为新建筑，当场抹掉 `PendingBuild` 导致每 0.5 秒又派一个农民去同坐标（如 8 个 SCV 同时扑向 `(113,64)`）。
+  - **修复**：`sample()` 的 `started`/`switched_build` 与 `pendingBuildCost()` 全部改为**精确格坐标匹配（`== pb.tile` / `!= pb.tile`）**；`tryBuildStructure()` 另加 `PlaceBuilding` 重复派工拦截守卫（已有农民正在前往同类型同格时直接返回 `false`）。
+- 分矿同高地无悬崖校验与避让盟友占矿（2026-12-26 第三十三轮）：
+  - **同高地直通校验（`isSameElevationLineClear`）**：检查基地四角与资源格海拔一致、且连线中间格均同海拔可行走（无悬崖/坡口落差）；`refreshExpansionSites()` 与 `sample()` 仅统计同高地无悬崖可达的矿与气矿，彻底杜绝隔着悬崖拍基地却采不到矿。
+  - **避让盟友与他方占矿**：`refreshExpansionSites()` 过滤距任意他方基地或盟友建筑 `< 12` 格（或有 `≥ 2` 盟友农民在 10 格内采矿）的矿点；`tryBuildStructure()` 在分矿探开视野后落基前再做一次实时复核，发现已被盟友抢先占领立即拉黑并切换下一候选矿点。
+- 三矿运作→8VF+3VS、紧凑防卡重工布局、隘口地堡/非边缘防空埋雷与 150+ 科技球/隐飞偷宿主（2026-12-26 第三十四轮）：
+  - **新条件积木 `operationalBasesAtLeast`**：统计已完成且同高地 14 格内有 `≥ minWorkers`（默认 10）名农民运作的己方基地数（同步导出 `state.json` 的 `baseWorkers` 数组）；配合 `Executor::tryTrain` 优先在最少农民基地造农民、及 `manageWorkers` 每 3 秒自动调拨过饱和主矿农民支援新分矿。
+  - **5VF 后下 3 矿 → 3 矿运作好补 8VF+3VS**：`plans/coop_terran.json` 在 `5VF` 后触发 `expand(targetCount=3)`，待 3 座基地均 ≥ 10 农民运作后扩展至 `8VF`（3 车间）、`3VS`（2 控制塔）、3 雷达与 3 气矿，并把机械化兵力上限提升至 `雷车 16..24 / 坦克 8..12 / 歌利亚 8..12`。
+  - **VF/VS 紧凑列排 + 防 addon 卡出生口**：`TerranStrategy::findBuildTile` 允许 VF/VS 纵向紧贴排成最多 4 座一列，并优先两列间留出 2 格出口走廊；所有 `Terran_Factory` 强制保护左侧 2 格出生通道与右侧 2 格附属建筑位不被他楼/资源/悬崖遮挡（紧角落退让检查底部 2 格通道），`overlapsPending` 同步预留 addon 宽度。
+  - **隘口/桥梁/高地坡地堡与非边缘防空/埋雷**：`findBunkerTile` 基于可行走边界 BFS（`canWalkEdge`）沿基地出路精确锁定真实可行走坡口（过滤悬崖死墙）或窄桥/隘口（`width <= 7`），并在坡口/隘口己方侧 `2.0..6.5` 格处落子（每矿最多 2 座，优先前线/分矿），`manageBunkers` 自动调入附近步兵驻防；`findTurretTile` 按各矿数量均衡布置并避开地图边缘死角、贴近矿线覆盖空投通道；`manageBasePerimeterMines` 在非边缘外围为每矿维持最多 3 颗防空投蜘蛛雷。
+  - **大后期（150+ 人口）科技球与对虫族隐飞偷宿主**：150 人口起保持 `7..9` 科技球（配 `Titan_Reactor`、散阵跟随、双施法节流与去重目标）；若敌方含虫族，额外爆 `6` 隐飞（配 `Cloaking_Field`/`Apollo_Reactor`），`microWraiths` 独立接管编队隐身、避自杀蝠、集火孤立宿主并巡航敌侧矿区与边缘；地面军令自动剔除驻堡步兵与对虫族隐飞。
+- 步坦协同、U-238 射程与气矿农民动态转采水晶（2026-12-26 第三十五轮）：
+  - **气矿→水晶动态弹性调拨（`effectiveGasWorkerCap` + `manageWorkers`）**：矿工 `< 5` 或爆气缺矿（如 `>= 550g 且 < 300m`）时自动把气矿农民调回采水晶，气矿枯竭且 `>= 200g` 时立即撤离，绝不死守 `9m / 1868g`；枯竭分矿全部残留矿工亦自动迁往活矿。
+  - **紧急防守不卡廉价步兵**：`evalLeaf("trainUnit")` 在 `defend` 且 `armySupply < 12` 时跳过买不起的高价单位（`>= 100m`），避免坦克卡死空闲兵营出枪兵/护士；`plans/coop_terran.json` 三个分支全面改为**生化-机械交错生产**（`8 枪兵 → 2 护士 → 2 火兵(vsZ) → 3 雷车 → 2 坦克 → 12 枪兵 → 4 护士 → 4 坦克 → 6 雷车 → 2 歌利亚 → 满编步坦`），并在 `defend` 加 `trainWorker(target=8)` 经济底线、在 `develop` 的 `Stim_Packs` 后紧跟研究 `U_238_Shells`。
+  - **步坦协同微操（`TerranStrategy::microSpecialUnits`）**：坦克仅对可见**地面**单位架起（不再为过路宿主原地架死），被近战贴脸且无中距目标时自动收炮反击；己方步兵自动护坦清近身狗/叉（每次最多 4 单位），空闲医疗兵紧跟最近步兵。
+- 3BB+2VF 资源紧张期优先保兵力、双矿经济好转后再扩建科技/工厂（2026-12-26 第三十六轮）：
+  - **执行器部队优先调度（`Executor::tick`）**：当已有 `≥ 3` 座产兵建筑且（`armySupply < 28` 或可用矿 `< 350`）时进入 `armyPriorityMode`：切换为 `ChWorker → ChTrain → ChResearch → ChExpand → ChBuild`，暂停非必要科技/产兵建筑（除补人口、气矿、地堡、已侦察空军时的防空塔）的矿气预留，且仅在留足 `120m`（`< 22` 兵力）或 `60m` 缓冲后才允许铺设；二矿预留门槛提到 `armySupply >= 8`，三矿提到 `>= 28`；研究矿石仅在兵力 `≥ 14` 或矿 `≥ 220` 时预留。
+  - **方案分阶段经济/兵力门控（`plans/coop_terran.json`）**：`3BB` 门控 `army ≥ 6`、`2VF` 门控 `army ≥ 10`、`2地堡/1BE` 门控 `army ≥ 14`、`3VF/1VS/控制塔/1VA` 门控 `army ≥ 20`、`SciFac/4BB/4VF/5VF/2车间/2BE/2VA` 门控 `双矿各 10 农运作 + army ≥ 26`、`三矿` 门控 `army ≥ 28`（应急对空 `enemyAirSupplyAtLeast: 2` 分支不受限制）。
+- 单气矿 3 人上限、雷车积极埋雷、分矿防务城建与基地最优点位（2026-12-26 第三十七轮）：
+  - **单气矿精确分配与防扎堆（`tryAssignGas` + `manageWorkers`）**：按每座 `Refinery` 独立统计采气人数（严格 `≤ 3` 人），派工仅向未满气矿调取最近农民；发现某座气矿超员（`> 3`）立即转派空缺气矿或退回采水晶，彻底杜绝二矿农民扎堆挤爆主矿气矿。
+  - **分矿最优点位居中搜索（`Runtime::refreshExpansionSites`）**：收集同海拔水晶与气矿簇并枚举质心周围 `17×17` 候选格，综合最大化覆盖矿数/气数与右侧 `2×2` 雷达位可用性、最小化往返矿气距离，杜绝分矿拍偏。
+  - **雷车全场景积极埋雷（`TerranStrategy`）**：战斗雷冷却 `24→8` 帧、范围扩至 `2.0..8.5` 格；基地外围雷冷却 `72→24` 帧、每矿上限 `3→5` 颗并放宽边缘距离；新增 `manageForwardMines()`（每 `16` 帧在前线/守卫点控图埋雷）。
+  - **分矿雷达与碉堡/防空前置**：`Executor::tick` 将 `Terran_Comsat_Station` 与各矿前 `2` 座 `Terran_Missile_Turret` 纳入 `buildIsEssential`，附属建筑快重试 `6→1` 帧抢占造农间隙；`findBunkerTile` 放宽桥宽至 `9` 并为无坡口分矿提供朝敌 `7` 格兜底；`findTurretTile` 优先补齐分矿且放宽边缘至 `≥ 4` 格；`plans/coop_terran.json` 将 `2雷达`、`2..4地堡`、`1BE+2/4/6防空` 全部提前至 `3VF/VS/4BB/5VF` 之前。
+- 雷车留雷机动部署与有的放矢布雷（2026-12-26 第三十八轮）：
+  - **家里外围雷（`manageBasePerimeterMines`）**：仅从 `≥ 2` 颗雷的空闲雷车抽调并强烈优先满 `3` 颗雷的新雷车（家里埋 1 颗、带 2 颗出门），每矿上限回调至 `4` 颗，并加权坡口/窄地形方向。
+  - **前线控图雷（`manageForwardMines`）**：要求雷车 `≥ 2` 颗雷（恒留最后 `1` 颗给实战交战使用，战斗雷仍可全打光），雷距放宽至 `5.5` 格，且仅在**隘口/桥梁/坡口、守卫/集结点、或敌侧可封分矿矿区**埋雷，杜绝空地浪费。
+- 职业级农民路径迟滞阻挡（2026-12-26 第三十九轮）：
+  - **应急民兵调度（`manageEmergencyWorkerDefense` + `militiaWorkerIds_`）**：当敌方地面部队逼近已完成基地 `16` 格且本地守军不足时，按威胁程度动态拉起本地健康矿工的 **`1/3`**（中度）或 **`1/2`**（重度）；由 `isWorkerReserved()` 锁定防止被建造/采矿抢走。
+  - **路径卡位 + 包夹 + 穿矿逃生**：农民优先插位至敌军（优先狂热者/小狗/隐刀/火兵等近战）与己方远程/地堡之间 `1.25` 格处迟滞走位，卡到位后冷却 `0` 时顺手攻击包夹、冷却期间回踩卡位点；血量 `≤ 20` 立刻点矿穿碰撞逃生，解围后全员自动回矿。
+- 分矿在建期提前爆农与落成瞬时转矿（2026-12-26 第四十轮）：
+  - **在建分矿预留农民预算（`Runtime::sample`）**：每有 1 座在建或已派工在途的分矿基地，`optimalWorkers` 自动增加 `+10`（仍封顶 `66`），让主矿趁分矿建造的 75 秒内提前不停造农。
+  - **分矿落成瞬时分片转矿（`manageWorkers` Phase A/B）**：新分矿完工且矿工不足 `min(8, liveMinerals)` 时，每秒从富裕主矿（保留 `>= max(10, liveMinerals + 4)` 矿工）批量调拨最多 `4` 名空手富余农民，自动分散指派至分矿不同晶簇（不再全挤 1 粒矿）；日常过饱和/采空迁矿保持每 3 秒 1 名。
+- 每矿独立归属计数、地堡配对防空反隐与防务密度升级（2026-12-26 第四十一轮）：
+  - **最近基地唯一归属（`findBunkerTile` / `findTurretTile`）**：每座地堡/防空塔只归属最近的已完成基地，修复主矿与二矿距离较近时互相把对方地堡/防空重复算入上限导致二矿 0 地堡的问题；防空优先为尚无反隐覆盖的地堡配对（`+18`），搜索半径扩至 `12.5` 格、塔距收紧至 `4.2` 格。
+  - **防务配额翻密**：`plans/coop_terran.json` 提升为**每矿 2 地堡（`1/3/4/6`）+ 每矿 3 防空（`3/6/9`）**，`Executor::tick` 的 `turretNeedForBases` 同步提高至 `completedDepots * 3`。
+- 稳双矿大军压境与以退为进弹性防御（2026-12-26 第四十二轮）：
+  - **收紧出击门槛与留守二矿**：`plans/coop_terran.json` 出击要求 `≥ 360s` + （**双矿各 `≥ 10` 农运作** 或 `≥ 600s`）+ **`32..52` 战斗人口**（默认 `aggression=30` 约 `38` 人口）；`issueArmyOrder` 发兵时保留 `~6` 人口（优先 1 坦克 + 近处枪兵/雷车）作为二矿机动守军。
+  - **以退为进弹性防御（`StrikePhase::Retreat`）**：前线突击队局部兵力明显劣势（`敌 >= 8 且 敌 > 友(含盟友) * 1.35`）时，沿高地步退回防至最近地堡/雷区/守卫点并汇合增援（3s 迟滞防抖）；家里防守严重劣势（`> 1.4x`）时主动退守地堡后 `3` 格（无地堡且 `> 1.85x` 则退守主矿高地坡）；撤退期间前线坦克若敌近至 `7` 格内自动收炮后撤、雷车继续甩尾埋雷迟滞。
 - 聊天：`onSendText` 里 `reload`、`plan <name>`、`apm ...` 为命令；其余文本与 `onReceiveText`（来自自己或盟友）解析为 `playerOrder`（60 秒过期）——ASCII 关键词 `attack/go`、`defend/come back`、`follow`、`hold/stop`、`assist/help`，以及 GBK 编码的中文关键词（进攻/回来/防守/跟我/停/协防）。
 - 日志：`bwapi-data/write/scai.log`（plan loaded、mode/order 变更、playerOrder、game end、player left）；`bwapi-data/write/plan-errors.log`（缺失/解析失败/未知积木，按 key 去重）。
 - 部署：`bwapi-data/AI/Mph.StarCraft1.AIProject.dll`；方案 `bwapi-data/AI/plans/coop_terran.json`（来自 `plans/coop_terran.json`）；`bwapi-data/bwapi.ini` 的 `[ai] ai` 指向 `bwapi-data/AI/Mph.StarCraft1.AIProject.dll`（原值备份在 `bwapi-data/bwapi.ini.bak`）。

@@ -39,7 +39,7 @@ struct Order
 
 enum class DemandKind { None, BuildStructure, TrainUnit, AssignGas, Research };
 enum class BuildPlacement { NearBase, Geyser, Expansion };
-enum class StrikePhase { Idle = 0, Rally = 1, Advance = 2, Assault = 3 };
+enum class StrikePhase { Idle = 0, Rally = 1, Advance = 2, Assault = 3, Retreat = 4 };
 
 // Priority tiers for APM throttling so macro, supply, and spells are never starved by micro.
 enum class ApmPriority { Critical = 0, Standard = 1, Micro = 2 };
@@ -165,6 +165,7 @@ struct PlayerState
   int localMineralPatches;  // live mineral patches around own completed depots
   int localGeysers;         // geysers/refineries around own completed depots
   int optimalWorkers;       // saturation target: 2 * localMineralPatches + 3 * localGeysers
+  std::vector<int> baseWorkerCounts;  // completed own workers near each completed own depot
   std::map<int, int> allCount;   // UnitType id -> owned count (completed + incomplete + production queue / eggs)
   std::map<int, int> doneCount;  // UnitType id -> completed count only
   std::set<int> techDone;        // completed TechType ids
@@ -241,6 +242,7 @@ public:
   int countOwn(BWAPI::UnitType type, bool includePending);
   bool prereqsMet(BWAPI::UnitType type);
   void pendingBuildCost(int& outMinerals, int& outGas) const;
+  int effectiveGasWorkerCap(int activeRefineries, double perGas) const;
   int groundDistTiles(const BWAPI::TilePosition& tp, int w = 1, int h = 1) const;
 
   // APM throttling & mode control.
@@ -261,6 +263,7 @@ public:
   bool expandCacheValid_;
   int expandScoutFrame_;
   int lastWorkerTrainFrame_;
+  int lastWorkerTransferFrame_;
 
   // Attack sweep state shared with Executor (persists the current sweep destination so the
   // army does not oscillate between the base target and a sweep point).
@@ -280,12 +283,29 @@ public:
   BWAPI::Position strikeRallyPos_;
   int strikeRegroupUntilFrame_;
   int strikeNextRegroupFrame_;
+  int elasticRetreatUntilFrame_;
+  BWAPI::Position elasticRetreatPos_;
   int strikeFlankSign_;
   double lastStrikeSupply_;
   double lastReserveSupply_;
   BWAPI::Position homeGuardPos_;
   int homeGuardCacheFrame_;
   size_t homeGuardDepotCount_;
+
+  // Opening worker scouts (7 workers: 1 scout; >6-player maps at 10 workers: 2nd scout).
+  struct OpeningScout
+  {
+    int workerId;
+    std::vector<BWAPI::TilePosition> route;
+    size_t routeIdx;
+    bool returning;
+    OpeningScout() : workerId(-1), routeIdx(0), returning(false) {}
+  };
+  std::vector<OpeningScout> openingScouts_;
+  std::set<int> militiaWorkerIds_;
+  int scoutCountDispatched_;
+  BWAPI::TilePosition confirmedEnemyBase_;
+  bool enemyBaseConfirmed_;
 
   // Anti-contention: workers already dispatched to construct something. The structure does not
   // exist until the SCV/Probe arrives, so without this reservation every evaluation would send
@@ -356,6 +376,7 @@ private:
   bool canBuildStructure(BWAPI::UnitType type);
   bool hasProducerFor(BWAPI::UnitType type);
   bool hasIdleProducerFor(BWAPI::UnitType type);
+  bool hasIdleResearchBuilding(BWAPI::UnitType producer) const;
   void warnOnce(const std::string& key, const std::string& msg);
   void handleChatCommand(const std::string& text);
   void parsePlayerOrder(const std::string& text, double now);

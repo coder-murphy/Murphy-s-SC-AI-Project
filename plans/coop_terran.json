@@ -2,8 +2,8 @@
   "$schema": "../contract/plan.schema.json",
   "meta": {
     "name": "coop_terran",
-    "title": "人族合作助手（3BB+3VF+1VS / 空军骚扰转 SK）",
-    "description": "玩家 + AI 并肩：2BB 稳开局后学院与单 VF 并行 -> 补 3BB -> 2 矿后爆 3VF+1VS；学院后枪兵 >6 再补医疗兵，对虫族配与护士同数量的火兵；对虫族/神族启用雷车坦克 3:1 甩尾布雷战术；侦测敌方空军后补同坦克数量歌利亚或转 SK 对空",
+    "title": "人族合作助手（3矿 8VF+3VS / 2:1:1 机械化 + 隐飞偷宿主）",
+    "description": "玩家 + AI 并肩：2BB -> 学院+1VF -> 2矿+地堡+2VF -> 速3矿 -> 3BB+3VF+1VS+防空 -> 4BB+5VF -> 3矿(10农民+) -> 8VF(3车间)+3VS(2控制塔) -> 4矿；先出 3 雷车再混坦克，雷车:坦克:歌利亚 = 2:1:1，枪兵:护士 = 3:1，对虫族火兵 <= 4；150+ 人口 7-9 科技球，对虫族 6 隐飞偷宿主",
     "version": 1,
     "race": "Terran",
     "evalEveryFrames": 12
@@ -63,8 +63,15 @@
         "cond": {
           "type": "all",
           "conds": [
-            { "type": "gameSecondsAtLeast", "value": 240 },
-            { "type": "armySupplyAtLeast", "value": { "weight": "aggression", "min": 14, "max": 30 } }
+            { "type": "gameSecondsAtLeast", "value": 360 },
+            {
+              "type": "any",
+              "conds": [
+                { "type": "operationalBasesAtLeast", "count": 2, "minWorkers": 10 },
+                { "type": "gameSecondsAtLeast", "value": 600 }
+              ]
+            },
+            { "type": "armySupplyAtLeast", "value": { "weight": "aggression", "min": 32, "max": 52 } }
           ]
         },
         "then": [
@@ -73,7 +80,7 @@
             "type": "order",
             "kind": "attack",
             "target": "enemyBase",
-            "minArmySupply": { "weight": "aggression", "min": 14, "max": 30 }
+            "minArmySupply": { "weight": "aggression", "min": 32, "max": 52 }
           }
         ]
       },
@@ -98,6 +105,13 @@
         ]
       },
       {
+        "type": "if",
+        "cond": { "type": "supplyUsedAtLeast", "value": 80 },
+        "then": [
+          { "type": "ensureSupply", "buffer": 5 }
+        ]
+      },
+      {
         "type": "ensureGas",
         "refineries": 1,
         "workers": 3,
@@ -106,6 +120,39 @@
           "unit": "Terran_Barracks",
           "value": 1,
           "includePending": true
+        }
+      },
+      {
+        "type": "ensureGas",
+        "refineries": 2,
+        "workers": 3,
+        "when": {
+          "type": "ownCountAtLeast",
+          "unit": "Terran_Command_Center",
+          "value": 2,
+          "includePending": false
+        }
+      },
+      {
+        "type": "ensureGas",
+        "refineries": 3,
+        "workers": 3,
+        "when": {
+          "type": "ownCountAtLeast",
+          "unit": "Terran_Command_Center",
+          "value": 3,
+          "includePending": false
+        }
+      },
+      {
+        "type": "ensureGas",
+        "refineries": 4,
+        "workers": 3,
+        "when": {
+          "type": "ownCountAtLeast",
+          "unit": "Terran_Command_Center",
+          "value": 4,
+          "includePending": false
         }
       },
       {
@@ -192,57 +239,80 @@
       },
       {
         "type": "if",
-        "cond": { "type": "modeIs", "mode": "defend" },
+        "cond": { "type": "supplyUsedAtLeast", "value": 150 },
         "then": [
           {
             "type": "priority",
             "children": [
               {
                 "type": "trainUnit",
-                "unit": "Terran_Goliath",
-                "count": { "weight": "tech", "min": 3, "max": 6 },
+                "unit": "Terran_Science_Vessel",
+                "count": { "weight": "tech", "min": 7, "max": 9 },
                 "when": {
                   "type": "all",
                   "conds": [
-                    { "type": "enemyAirSupplyAtLeast", "value": 2 },
-                    { "type": "ownCountAtLeast", "unit": "Terran_Armory", "value": 1, "includePending": false },
-                    { "type": "gasAtLeast", "value": 50 }
+                    { "type": "ownCountAtLeast", "unit": "Terran_Science_Facility", "value": 1, "includePending": false },
+                    { "type": "gasAtLeast", "value": 225 }
                   ]
                 }
               },
               {
-                "type": "trainUnit",
-                "unit": "Terran_Siege_Tank_Tank_Mode",
-                "count": { "weight": "tech", "min": 3, "max": 6 },
-                "when": { "type": "gasAtLeast", "value": 100 }
+                "type": "research",
+                "tech": "Titan_Reactor",
+                "when": { "type": "ownCountAtLeast", "unit": "Terran_Science_Vessel", "value": 3, "includePending": false }
               },
               {
-                "type": "trainUnit",
-                "unit": "Terran_Vulture",
-                "count": { "weight": "army", "min": 9, "max": 18 },
-                "when": {
-                  "type": "all",
-                  "conds": [
-                    { "type": "ownCountAtLeast", "unit": "Terran_Factory", "value": 1, "includePending": false },
-                    {
-                      "type": "any",
-                      "conds": [
-                        { "type": "enemyRaceIs", "race": "Zerg" },
-                        { "type": "enemyRaceIs", "race": "Protoss" }
-                      ]
-                    }
-                  ]
-                }
-              },
+                "type": "if",
+                "cond": { "type": "enemyRaceIs", "race": "Zerg" },
+                "then": [
+                  {
+                    "type": "priority",
+                    "children": [
+                      {
+                        "type": "trainUnit",
+                        "unit": "Terran_Wraith",
+                        "count": 6,
+                        "when": {
+                          "type": "all",
+                          "conds": [
+                            { "type": "ownCountAtLeast", "unit": "Terran_Starport", "value": 1, "includePending": false },
+                            { "type": "gasAtLeast", "value": 100 }
+                          ]
+                        }
+                      },
+                      { "type": "research", "tech": "Cloaking_Field" },
+                      {
+                        "type": "research",
+                        "tech": "Apollo_Reactor",
+                        "when": { "type": "hasTech", "tech": "Cloaking_Field" }
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "if",
+        "cond": { "type": "modeIs", "mode": "defend" },
+        "then": [
+          {
+            "type": "priority",
+            "children": [
+              { "type": "trainUnit", "unit": "Terran_Marine", "count": 4 },
+              { "type": "trainWorker", "target": 8 },
+              { "type": "trainUnit", "unit": "Terran_Marine", "count": 8 },
               {
                 "type": "trainUnit",
                 "unit": "Terran_Medic",
-                "count": { "weight": "support", "min": 2, "max": 5 },
+                "count": 2,
                 "when": {
                   "type": "all",
                   "conds": [
                     { "type": "ownCountAtLeast", "unit": "Terran_Academy", "value": 1, "includePending": false },
-                    { "type": "ownCountAtLeast", "unit": "Terran_Marine", "value": 7, "includePending": false },
+                    { "type": "ownCountAtLeast", "unit": "Terran_Marine", "value": 6, "includePending": false },
                     { "type": "gasAtLeast", "value": 25 }
                   ]
                 }
@@ -250,7 +320,7 @@
               {
                 "type": "trainUnit",
                 "unit": "Terran_Firebat",
-                "count": { "weight": "support", "min": 2, "max": 5 },
+                "count": 2,
                 "when": {
                   "type": "all",
                   "conds": [
@@ -263,8 +333,146 @@
               },
               {
                 "type": "trainUnit",
+                "unit": "Terran_Vulture",
+                "count": 3,
+                "when": { "type": "ownCountAtLeast", "unit": "Terran_Factory", "value": 1, "includePending": false }
+              },
+              {
+                "type": "trainUnit",
+                "unit": "Terran_Siege_Tank_Tank_Mode",
+                "count": 2,
+                "when": { "type": "gasAtLeast", "value": 100 }
+              },
+              { "type": "trainUnit", "unit": "Terran_Marine", "count": 12 },
+              {
+                "type": "trainUnit",
+                "unit": "Terran_Medic",
+                "count": 4,
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    { "type": "ownCountAtLeast", "unit": "Terran_Academy", "value": 1, "includePending": false },
+                    { "type": "ownCountAtLeast", "unit": "Terran_Marine", "value": 10, "includePending": false },
+                    { "type": "gasAtLeast", "value": 25 }
+                  ]
+                }
+              },
+              {
+                "type": "trainUnit",
+                "unit": "Terran_Siege_Tank_Tank_Mode",
+                "count": 4,
+                "when": { "type": "gasAtLeast", "value": 100 }
+              },
+              {
+                "type": "trainUnit",
+                "unit": "Terran_Vulture",
+                "count": 6,
+                "when": { "type": "ownCountAtLeast", "unit": "Terran_Factory", "value": 1, "includePending": false }
+              },
+              {
+                "type": "trainUnit",
+                "unit": "Terran_Goliath",
+                "count": 2,
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    { "type": "ownCountAtLeast", "unit": "Terran_Armory", "value": 1, "includePending": false },
+                    { "type": "gasAtLeast", "value": 50 }
+                  ]
+                }
+              },
+              {
+                "type": "trainUnit",
+                "unit": "Terran_Firebat",
+                "count": { "weight": "support", "min": 2, "max": 3 },
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    { "type": "enemyRaceIs", "race": "Zerg" },
+                    { "type": "ownCountAtLeast", "unit": "Terran_Academy", "value": 1, "includePending": false },
+                    { "type": "ownCountAtLeast", "unit": "Terran_Medic", "value": 2, "includePending": true },
+                    { "type": "gasAtLeast", "value": 25 }
+                  ]
+                }
+              },
+              {
+                "type": "trainUnit",
+                "unit": "Terran_Medic",
+                "count": { "weight": "support", "min": 3, "max": 6 },
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    { "type": "ownCountAtLeast", "unit": "Terran_Academy", "value": 1, "includePending": false },
+                    { "type": "ownCountAtLeast", "unit": "Terran_Marine", "value": 14, "includePending": false },
+                    { "type": "gasAtLeast", "value": 25 }
+                  ]
+                }
+              },
+              {
+                "type": "trainUnit",
                 "unit": "Terran_Marine",
-                "count": { "weight": "defense", "min": 10, "max": 22 }
+                "count": { "weight": "defense", "min": 14, "max": 24 }
+              },
+              {
+                "type": "trainUnit",
+                "unit": "Terran_Siege_Tank_Tank_Mode",
+                "count": { "weight": "tech", "min": 4, "max": 8 },
+                "when": { "type": "gasAtLeast", "value": 100 }
+              },
+              {
+                "type": "trainUnit",
+                "unit": "Terran_Goliath",
+                "count": { "weight": "tech", "min": 4, "max": 8 },
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    { "type": "ownCountAtLeast", "unit": "Terran_Armory", "value": 1, "includePending": false },
+                    { "type": "gasAtLeast", "value": 50 }
+                  ]
+                }
+              },
+              {
+                "type": "trainUnit",
+                "unit": "Terran_Vulture",
+                "count": { "weight": "army", "min": 8, "max": 16 },
+                "when": { "type": "ownCountAtLeast", "unit": "Terran_Factory", "value": 1, "includePending": false }
+              },
+              {
+                "type": "trainUnit",
+                "unit": "Terran_Siege_Tank_Tank_Mode",
+                "count": { "weight": "tech", "min": 8, "max": 12 },
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    { "type": "operationalBasesAtLeast", "count": 3, "minWorkers": 10 },
+                    { "type": "gasAtLeast", "value": 100 }
+                  ]
+                }
+              },
+              {
+                "type": "trainUnit",
+                "unit": "Terran_Goliath",
+                "count": { "weight": "tech", "min": 8, "max": 12 },
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    { "type": "operationalBasesAtLeast", "count": 3, "minWorkers": 10 },
+                    { "type": "ownCountAtLeast", "unit": "Terran_Armory", "value": 1, "includePending": false },
+                    { "type": "gasAtLeast", "value": 50 }
+                  ]
+                }
+              },
+              {
+                "type": "trainUnit",
+                "unit": "Terran_Vulture",
+                "count": { "weight": "army", "min": 16, "max": 24 },
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    { "type": "operationalBasesAtLeast", "count": 3, "minWorkers": 10 },
+                    { "type": "ownCountAtLeast", "unit": "Terran_Factory", "value": 1, "includePending": false }
+                  ]
+                }
               },
               { "type": "buildBuilding", "building": "Terran_Barracks", "count": 2 }
             ]
@@ -296,52 +504,16 @@
                   ]
                 }
               },
-              {
-                "type": "trainUnit",
-                "unit": "Terran_Goliath",
-                "count": { "weight": "tech", "min": 3, "max": 6 },
-                "when": {
-                  "type": "all",
-                  "conds": [
-                    { "type": "enemyAirSupplyAtLeast", "value": 2 },
-                    { "type": "ownCountAtLeast", "unit": "Terran_Armory", "value": 1, "includePending": false },
-                    { "type": "gasAtLeast", "value": 50 }
-                  ]
-                }
-              },
-              {
-                "type": "trainUnit",
-                "unit": "Terran_Siege_Tank_Tank_Mode",
-                "count": { "weight": "tech", "min": 3, "max": 6 },
-                "when": { "type": "gasAtLeast", "value": 100 }
-              },
-              {
-                "type": "trainUnit",
-                "unit": "Terran_Vulture",
-                "count": { "weight": "army", "min": 9, "max": 18 },
-                "when": {
-                  "type": "all",
-                  "conds": [
-                    { "type": "ownCountAtLeast", "unit": "Terran_Factory", "value": 1, "includePending": false },
-                    {
-                      "type": "any",
-                      "conds": [
-                        { "type": "enemyRaceIs", "race": "Zerg" },
-                        { "type": "enemyRaceIs", "race": "Protoss" }
-                      ]
-                    }
-                  ]
-                }
-              },
+              { "type": "trainUnit", "unit": "Terran_Marine", "count": 8 },
               {
                 "type": "trainUnit",
                 "unit": "Terran_Medic",
-                "count": { "weight": "support", "min": 3, "max": 6 },
+                "count": 2,
                 "when": {
                   "type": "all",
                   "conds": [
                     { "type": "ownCountAtLeast", "unit": "Terran_Academy", "value": 1, "includePending": false },
-                    { "type": "ownCountAtLeast", "unit": "Terran_Marine", "value": 7, "includePending": false },
+                    { "type": "ownCountAtLeast", "unit": "Terran_Marine", "value": 6, "includePending": false },
                     { "type": "gasAtLeast", "value": 25 }
                   ]
                 }
@@ -349,7 +521,7 @@
               {
                 "type": "trainUnit",
                 "unit": "Terran_Firebat",
-                "count": { "weight": "support", "min": 3, "max": 6 },
+                "count": 2,
                 "when": {
                   "type": "all",
                   "conds": [
@@ -362,8 +534,146 @@
               },
               {
                 "type": "trainUnit",
+                "unit": "Terran_Vulture",
+                "count": 3,
+                "when": { "type": "ownCountAtLeast", "unit": "Terran_Factory", "value": 1, "includePending": false }
+              },
+              {
+                "type": "trainUnit",
+                "unit": "Terran_Siege_Tank_Tank_Mode",
+                "count": 2,
+                "when": { "type": "gasAtLeast", "value": 100 }
+              },
+              { "type": "trainUnit", "unit": "Terran_Marine", "count": 12 },
+              {
+                "type": "trainUnit",
+                "unit": "Terran_Medic",
+                "count": 4,
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    { "type": "ownCountAtLeast", "unit": "Terran_Academy", "value": 1, "includePending": false },
+                    { "type": "ownCountAtLeast", "unit": "Terran_Marine", "value": 10, "includePending": false },
+                    { "type": "gasAtLeast", "value": 25 }
+                  ]
+                }
+              },
+              {
+                "type": "trainUnit",
+                "unit": "Terran_Siege_Tank_Tank_Mode",
+                "count": 4,
+                "when": { "type": "gasAtLeast", "value": 100 }
+              },
+              {
+                "type": "trainUnit",
+                "unit": "Terran_Vulture",
+                "count": 6,
+                "when": { "type": "ownCountAtLeast", "unit": "Terran_Factory", "value": 1, "includePending": false }
+              },
+              {
+                "type": "trainUnit",
+                "unit": "Terran_Goliath",
+                "count": 2,
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    { "type": "ownCountAtLeast", "unit": "Terran_Armory", "value": 1, "includePending": false },
+                    { "type": "gasAtLeast", "value": 50 }
+                  ]
+                }
+              },
+              {
+                "type": "trainUnit",
+                "unit": "Terran_Firebat",
+                "count": { "weight": "support", "min": 2, "max": 4 },
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    { "type": "enemyRaceIs", "race": "Zerg" },
+                    { "type": "ownCountAtLeast", "unit": "Terran_Academy", "value": 1, "includePending": false },
+                    { "type": "ownCountAtLeast", "unit": "Terran_Medic", "value": 2, "includePending": true },
+                    { "type": "gasAtLeast", "value": 25 }
+                  ]
+                }
+              },
+              {
+                "type": "trainUnit",
+                "unit": "Terran_Medic",
+                "count": { "weight": "support", "min": 5, "max": 8 },
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    { "type": "ownCountAtLeast", "unit": "Terran_Academy", "value": 1, "includePending": false },
+                    { "type": "ownCountAtLeast", "unit": "Terran_Marine", "value": 14, "includePending": false },
+                    { "type": "gasAtLeast", "value": 25 }
+                  ]
+                }
+              },
+              {
+                "type": "trainUnit",
                 "unit": "Terran_Marine",
-                "count": { "weight": "army", "min": 16, "max": 30 }
+                "count": { "weight": "army", "min": 18, "max": 30 }
+              },
+              {
+                "type": "trainUnit",
+                "unit": "Terran_Siege_Tank_Tank_Mode",
+                "count": { "weight": "tech", "min": 4, "max": 8 },
+                "when": { "type": "gasAtLeast", "value": 100 }
+              },
+              {
+                "type": "trainUnit",
+                "unit": "Terran_Goliath",
+                "count": { "weight": "tech", "min": 4, "max": 8 },
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    { "type": "ownCountAtLeast", "unit": "Terran_Armory", "value": 1, "includePending": false },
+                    { "type": "gasAtLeast", "value": 50 }
+                  ]
+                }
+              },
+              {
+                "type": "trainUnit",
+                "unit": "Terran_Vulture",
+                "count": { "weight": "army", "min": 8, "max": 16 },
+                "when": { "type": "ownCountAtLeast", "unit": "Terran_Factory", "value": 1, "includePending": false }
+              },
+              {
+                "type": "trainUnit",
+                "unit": "Terran_Siege_Tank_Tank_Mode",
+                "count": { "weight": "tech", "min": 8, "max": 12 },
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    { "type": "operationalBasesAtLeast", "count": 3, "minWorkers": 10 },
+                    { "type": "gasAtLeast", "value": 100 }
+                  ]
+                }
+              },
+              {
+                "type": "trainUnit",
+                "unit": "Terran_Goliath",
+                "count": { "weight": "tech", "min": 8, "max": 12 },
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    { "type": "operationalBasesAtLeast", "count": 3, "minWorkers": 10 },
+                    { "type": "ownCountAtLeast", "unit": "Terran_Armory", "value": 1, "includePending": false },
+                    { "type": "gasAtLeast", "value": 50 }
+                  ]
+                }
+              },
+              {
+                "type": "trainUnit",
+                "unit": "Terran_Vulture",
+                "count": { "weight": "army", "min": 16, "max": 24 },
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    { "type": "operationalBasesAtLeast", "count": 3, "minWorkers": 10 },
+                    { "type": "ownCountAtLeast", "unit": "Terran_Factory", "value": 1, "includePending": false }
+                  ]
+                }
               },
               { "type": "buildBuilding", "building": "Terran_Barracks", "count": 3 }
             ]
@@ -380,6 +690,7 @@
               { "type": "trainWorker", "target": 0 },
               { "type": "ensureSupply", "buffer": 2 },
               { "type": "buildBuilding", "building": "Terran_Barracks", "count": 1 },
+              { "type": "trainUnit", "unit": "Terran_Marine", "count": 4 },
               { "type": "buildBuilding", "building": "Terran_Barracks", "count": 2 },
               {
                 "type": "buildBuilding",
@@ -408,60 +719,395 @@
               { "type": "buildBuilding", "building": "Terran_Machine_Shop", "count": 1 },
               { "type": "buildBuilding", "building": "Terran_Comsat_Station", "count": 1 },
               {
-                "type": "buildBuilding",
-                "building": "Terran_Barracks",
-                "count": 3,
+                "type": "expand",
+                "targetCount": 2,
+                "minMinerals": { "weight": "expansion", "min": 350, "max": 400 },
                 "when": { "type": "ownCountAtLeast", "unit": "Terran_Factory", "value": 1, "includePending": true }
               },
               {
-                "type": "expand",
-                "targetCount": 2,
-                "minMinerals": { "weight": "expansion", "min": 350, "max": 450 },
-                "when": { "type": "ownCountAtLeast", "unit": "Terran_Barracks", "value": 3, "includePending": true }
+                "type": "buildBuilding",
+                "building": "Terran_Comsat_Station",
+                "count": 2,
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    { "type": "ownCountAtLeast", "unit": "Terran_Command_Center", "value": 2, "includePending": false },
+                    { "type": "ownCountAtLeast", "unit": "Terran_Academy", "value": 1, "includePending": false }
+                  ]
+                }
+              },
+              {
+                "type": "buildBuilding",
+                "building": "Terran_Comsat_Station",
+                "count": 3,
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    { "type": "ownCountAtLeast", "unit": "Terran_Command_Center", "value": 3, "includePending": false },
+                    { "type": "ownCountAtLeast", "unit": "Terran_Academy", "value": 1, "includePending": false }
+                  ]
+                }
+              },
+              {
+                "type": "buildBuilding",
+                "building": "Terran_Comsat_Station",
+                "count": 4,
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    { "type": "ownCountAtLeast", "unit": "Terran_Command_Center", "value": 4, "includePending": false },
+                    { "type": "ownCountAtLeast", "unit": "Terran_Academy", "value": 1, "includePending": false }
+                  ]
+                }
+              },
+              {
+                "type": "buildBuilding",
+                "building": "Terran_Bunker",
+                "count": 1,
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    { "type": "ownCountAtLeast", "unit": "Terran_Factory", "value": 1, "includePending": true },
+                    { "type": "ownCountAtLeast", "unit": "Terran_Marine", "value": 4, "includePending": false }
+                  ]
+                }
+              },
+              {
+                "type": "buildBuilding",
+                "building": "Terran_Bunker",
+                "count": 3,
+                "when": { "type": "ownCountAtLeast", "unit": "Terran_Command_Center", "value": 2, "includePending": false }
+              },
+              {
+                "type": "buildBuilding",
+                "building": "Terran_Bunker",
+                "count": 4,
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    { "type": "ownCountAtLeast", "unit": "Terran_Command_Center", "value": 2, "includePending": false },
+                    { "type": "armySupplyAtLeast", "value": 18 }
+                  ]
+                }
+              },
+              {
+                "type": "buildBuilding",
+                "building": "Terran_Bunker",
+                "count": 6,
+                "when": { "type": "ownCountAtLeast", "unit": "Terran_Command_Center", "value": 3, "includePending": false }
+              },
+              {
+                "type": "buildBuilding",
+                "building": "Terran_Bunker",
+                "count": 8,
+                "when": { "type": "ownCountAtLeast", "unit": "Terran_Command_Center", "value": 4, "includePending": false }
+              },
+              {
+                "type": "buildBuilding",
+                "building": "Terran_Barracks",
+                "count": 3,
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    { "type": "ownCountAtLeast", "unit": "Terran_Factory", "value": 1, "includePending": true },
+                    { "type": "armySupplyAtLeast", "value": 6 }
+                  ]
+                }
               },
               {
                 "type": "buildBuilding",
                 "building": "Terran_Factory",
                 "count": 2,
-                "when": { "type": "ownCountAtLeast", "unit": "Terran_Command_Center", "value": 2, "includePending": true }
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    { "type": "ownCountAtLeast", "unit": "Terran_Command_Center", "value": 2, "includePending": true },
+                    { "type": "armySupplyAtLeast", "value": 10 }
+                  ]
+                }
+              },
+              {
+                "type": "buildBuilding",
+                "building": "Terran_Engineering_Bay",
+                "count": 1,
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    { "type": "ownCountAtLeast", "unit": "Terran_Command_Center", "value": 2, "includePending": true },
+                    { "type": "armySupplyAtLeast", "value": 12 }
+                  ]
+                }
+              },
+              {
+                "type": "buildBuilding",
+                "building": "Terran_Missile_Turret",
+                "count": 3,
+                "when": { "type": "ownCountAtLeast", "unit": "Terran_Engineering_Bay", "value": 1, "includePending": false }
+              },
+              {
+                "type": "buildBuilding",
+                "building": "Terran_Missile_Turret",
+                "count": 6,
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    { "type": "ownCountAtLeast", "unit": "Terran_Engineering_Bay", "value": 1, "includePending": false },
+                    { "type": "ownCountAtLeast", "unit": "Terran_Command_Center", "value": 2, "includePending": false }
+                  ]
+                }
+              },
+              {
+                "type": "buildBuilding",
+                "building": "Terran_Missile_Turret",
+                "count": 9,
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    { "type": "ownCountAtLeast", "unit": "Terran_Engineering_Bay", "value": 1, "includePending": false },
+                    { "type": "ownCountAtLeast", "unit": "Terran_Command_Center", "value": 3, "includePending": false }
+                  ]
+                }
+              },
+              {
+                "type": "buildBuilding",
+                "building": "Terran_Missile_Turret",
+                "count": 12,
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    { "type": "ownCountAtLeast", "unit": "Terran_Engineering_Bay", "value": 1, "includePending": false },
+                    { "type": "ownCountAtLeast", "unit": "Terran_Command_Center", "value": 4, "includePending": false }
+                  ]
+                }
+              },
+              {
+                "type": "expand",
+                "targetCount": 3,
+                "minMinerals": { "weight": "expansion", "min": 350, "max": 400 },
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    { "type": "ownCountAtLeast", "unit": "Terran_Command_Center", "value": 2, "includePending": false },
+                    { "type": "ownCountAtLeast", "unit": "Terran_Factory", "value": 2, "includePending": true },
+                    { "type": "armySupplyAtLeast", "value": 16 }
+                  ]
+                }
               },
               {
                 "type": "buildBuilding",
                 "building": "Terran_Factory",
                 "count": 3,
-                "when": { "type": "ownCountAtLeast", "unit": "Terran_Command_Center", "value": 2, "includePending": true }
-              },
-              {
-                "type": "buildBuilding",
-                "building": "Terran_Machine_Shop",
-                "count": 2,
-                "when": { "type": "ownCountAtLeast", "unit": "Terran_Command_Center", "value": 2, "includePending": true }
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    { "type": "ownCountAtLeast", "unit": "Terran_Command_Center", "value": 2, "includePending": true },
+                    { "type": "armySupplyAtLeast", "value": 20 }
+                  ]
+                }
               },
               {
                 "type": "buildBuilding",
                 "building": "Terran_Starport",
                 "count": 1,
-                "when": { "type": "ownCountAtLeast", "unit": "Terran_Command_Center", "value": 2, "includePending": true }
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    { "type": "ownCountAtLeast", "unit": "Terran_Command_Center", "value": 2, "includePending": true },
+                    { "type": "armySupplyAtLeast", "value": 20 }
+                  ]
+                }
               },
               {
                 "type": "buildBuilding",
                 "building": "Terran_Control_Tower",
                 "count": 1,
-                "when": { "type": "ownCountAtLeast", "unit": "Terran_Command_Center", "value": 2, "includePending": true }
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    { "type": "ownCountAtLeast", "unit": "Terran_Command_Center", "value": 2, "includePending": true },
+                    { "type": "armySupplyAtLeast", "value": 20 }
+                  ]
+                }
               },
               {
                 "type": "buildBuilding",
                 "building": "Terran_Armory",
                 "count": 1,
-                "when": { "type": "ownCountAtLeast", "unit": "Terran_Command_Center", "value": 2, "includePending": true }
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    { "type": "ownCountAtLeast", "unit": "Terran_Command_Center", "value": 2, "includePending": true },
+                    { "type": "armySupplyAtLeast", "value": 20 }
+                  ]
+                }
               },
               {
                 "type": "buildBuilding",
                 "building": "Terran_Science_Facility",
                 "count": 1,
-                "when": { "type": "ownCountAtLeast", "unit": "Terran_Command_Center", "value": 2, "includePending": true }
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    { "type": "ownCountAtLeast", "unit": "Terran_Command_Center", "value": 2, "includePending": true },
+                    { "type": "operationalBasesAtLeast", "count": 2, "minWorkers": 10 },
+                    { "type": "armySupplyAtLeast", "value": 26 }
+                  ]
+                }
+              },
+              {
+                "type": "buildBuilding",
+                "building": "Terran_Barracks",
+                "count": 4,
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    { "type": "ownCountAtLeast", "unit": "Terran_Factory", "value": 3, "includePending": true },
+                    { "type": "ownCountAtLeast", "unit": "Terran_Command_Center", "value": 2, "includePending": true },
+                    { "type": "operationalBasesAtLeast", "count": 2, "minWorkers": 10 },
+                    { "type": "armySupplyAtLeast", "value": 26 }
+                  ]
+                }
+              },
+              {
+                "type": "buildBuilding",
+                "building": "Terran_Factory",
+                "count": 4,
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    { "type": "ownCountAtLeast", "unit": "Terran_Factory", "value": 3, "includePending": true },
+                    { "type": "ownCountAtLeast", "unit": "Terran_Command_Center", "value": 2, "includePending": true },
+                    { "type": "operationalBasesAtLeast", "count": 2, "minWorkers": 10 },
+                    { "type": "armySupplyAtLeast", "value": 26 }
+                  ]
+                }
+              },
+              {
+                "type": "buildBuilding",
+                "building": "Terran_Factory",
+                "count": 5,
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    { "type": "ownCountAtLeast", "unit": "Terran_Factory", "value": 4, "includePending": true },
+                    { "type": "ownCountAtLeast", "unit": "Terran_Command_Center", "value": 2, "includePending": true },
+                    { "type": "operationalBasesAtLeast", "count": 2, "minWorkers": 10 },
+                    { "type": "armySupplyAtLeast", "value": 26 }
+                  ]
+                }
+              },
+              {
+                "type": "buildBuilding",
+                "building": "Terran_Machine_Shop",
+                "count": 2,
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    { "type": "ownCountAtLeast", "unit": "Terran_Factory", "value": 5, "includePending": true },
+                    { "type": "operationalBasesAtLeast", "count": 2, "minWorkers": 10 },
+                    { "type": "armySupplyAtLeast", "value": 26 }
+                  ]
+                }
+              },
+              {
+                "type": "expand",
+                "targetCount": 4,
+                "minMinerals": { "weight": "expansion", "min": 350, "max": 400 },
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    { "type": "operationalBasesAtLeast", "count": 3, "minWorkers": 10 },
+                    { "type": "ownCountAtLeast", "unit": "Terran_Factory", "value": 5, "includePending": true },
+                    { "type": "armySupplyAtLeast", "value": 34 }
+                  ]
+                }
+              },
+              {
+                "type": "buildBuilding",
+                "building": "Terran_Factory",
+                "count": 6,
+                "when": { "type": "operationalBasesAtLeast", "count": 3, "minWorkers": 10 }
+              },
+              {
+                "type": "buildBuilding",
+                "building": "Terran_Factory",
+                "count": 7,
+                "when": { "type": "operationalBasesAtLeast", "count": 3, "minWorkers": 10 }
+              },
+              {
+                "type": "buildBuilding",
+                "building": "Terran_Factory",
+                "count": 8,
+                "when": { "type": "operationalBasesAtLeast", "count": 3, "minWorkers": 10 }
+              },
+              {
+                "type": "buildBuilding",
+                "building": "Terran_Machine_Shop",
+                "count": 3,
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    { "type": "operationalBasesAtLeast", "count": 3, "minWorkers": 10 },
+                    { "type": "ownCountAtLeast", "unit": "Terran_Factory", "value": 7, "includePending": true }
+                  ]
+                }
+              },
+              {
+                "type": "buildBuilding",
+                "building": "Terran_Starport",
+                "count": 2,
+                "when": { "type": "operationalBasesAtLeast", "count": 3, "minWorkers": 10 }
+              },
+              {
+                "type": "buildBuilding",
+                "building": "Terran_Starport",
+                "count": 3,
+                "when": { "type": "operationalBasesAtLeast", "count": 3, "minWorkers": 10 }
+              },
+              {
+                "type": "buildBuilding",
+                "building": "Terran_Control_Tower",
+                "count": 2,
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    { "type": "operationalBasesAtLeast", "count": 3, "minWorkers": 10 },
+                    { "type": "ownCountAtLeast", "unit": "Terran_Starport", "value": 2, "includePending": true }
+                  ]
+                }
+              },
+              {
+                "type": "buildBuilding",
+                "building": "Terran_Engineering_Bay",
+                "count": 2,
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    { "type": "ownCountAtLeast", "unit": "Terran_Command_Center", "value": 2, "includePending": true },
+                    { "type": "operationalBasesAtLeast", "count": 2, "minWorkers": 10 },
+                    { "type": "armySupplyAtLeast", "value": 26 }
+                  ]
+                }
+              },
+              {
+                "type": "buildBuilding",
+                "building": "Terran_Armory",
+                "count": 2,
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    { "type": "ownCountAtLeast", "unit": "Terran_Factory", "value": 3, "includePending": true },
+                    { "type": "ownCountAtLeast", "unit": "Terran_Command_Center", "value": 2, "includePending": true },
+                    { "type": "operationalBasesAtLeast", "count": 2, "minWorkers": 10 },
+                    { "type": "armySupplyAtLeast", "value": 26 }
+                  ]
+                }
               },
               { "type": "research", "tech": "Stim_Packs" },
+              { "type": "research", "tech": "U_238_Shells" },
+              { "type": "research", "tech": "Tank_Siege_Mode" },
+              { "type": "research", "tech": "Spider_Mines" },
+              { "type": "research", "tech": "Ion_Thrusters" },
               {
                 "type": "trainUnit",
                 "unit": "Terran_Science_Vessel",
@@ -480,55 +1126,17 @@
                 "when": { "type": "enemyRaceIs", "race": "Protoss" }
               },
               { "type": "research", "tech": "Irradiate" },
-              {
-                "type": "trainUnit",
-                "unit": "Terran_Siege_Tank_Tank_Mode",
-                "count": { "weight": "tech", "min": 3, "max": 6 },
-                "when": { "type": "gasAtLeast", "value": 100 }
-              },
-              {
-                "type": "trainUnit",
-                "unit": "Terran_Goliath",
-                "count": { "weight": "tech", "min": 3, "max": 6 },
-                "when": {
-                  "type": "all",
-                  "conds": [
-                    { "type": "enemyAirSupplyAtLeast", "value": 2 },
-                    { "type": "ownCountAtLeast", "unit": "Terran_Armory", "value": 1, "includePending": false },
-                    { "type": "gasAtLeast", "value": 50 }
-                  ]
-                }
-              },
-              {
-                "type": "trainUnit",
-                "unit": "Terran_Vulture",
-                "count": { "weight": "army", "min": 9, "max": 18 },
-                "when": {
-                  "type": "all",
-                  "conds": [
-                    { "type": "ownCountAtLeast", "unit": "Terran_Factory", "value": 1, "includePending": false },
-                    {
-                      "type": "any",
-                      "conds": [
-                        { "type": "enemyRaceIs", "race": "Zerg" },
-                        { "type": "enemyRaceIs", "race": "Protoss" }
-                      ]
-                    }
-                  ]
-                }
-              },
-              { "type": "research", "tech": "Tank_Siege_Mode" },
-              { "type": "research", "tech": "Ion_Thrusters" },
-              { "type": "research", "tech": "Spider_Mines" },
+              { "type": "research", "tech": "Charon_Boosters" },
+              { "type": "trainUnit", "unit": "Terran_Marine", "count": 8 },
               {
                 "type": "trainUnit",
                 "unit": "Terran_Medic",
-                "count": { "weight": "support", "min": 2, "max": 6 },
+                "count": 2,
                 "when": {
                   "type": "all",
                   "conds": [
                     { "type": "ownCountAtLeast", "unit": "Terran_Academy", "value": 1, "includePending": false },
-                    { "type": "ownCountAtLeast", "unit": "Terran_Marine", "value": 7, "includePending": false },
+                    { "type": "ownCountAtLeast", "unit": "Terran_Marine", "value": 6, "includePending": false },
                     { "type": "gasAtLeast", "value": 25 }
                   ]
                 }
@@ -536,7 +1144,7 @@
               {
                 "type": "trainUnit",
                 "unit": "Terran_Firebat",
-                "count": { "weight": "support", "min": 2, "max": 6 },
+                "count": 2,
                 "when": {
                   "type": "all",
                   "conds": [
@@ -549,26 +1157,151 @@
               },
               {
                 "type": "trainUnit",
-                "unit": "Terran_Marine",
-                "count": { "weight": "army", "min": 14, "max": 24 }
+                "unit": "Terran_Vulture",
+                "count": 3,
+                "when": { "type": "ownCountAtLeast", "unit": "Terran_Factory", "value": 1, "includePending": false }
               },
-              { "type": "buildBuilding", "building": "Terran_Engineering_Bay", "count": 1 },
+              {
+                "type": "trainUnit",
+                "unit": "Terran_Siege_Tank_Tank_Mode",
+                "count": 2,
+                "when": { "type": "gasAtLeast", "value": 100 }
+              },
+              { "type": "trainUnit", "unit": "Terran_Marine", "count": 12 },
+              {
+                "type": "trainUnit",
+                "unit": "Terran_Medic",
+                "count": 4,
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    { "type": "ownCountAtLeast", "unit": "Terran_Academy", "value": 1, "includePending": false },
+                    { "type": "ownCountAtLeast", "unit": "Terran_Marine", "value": 10, "includePending": false },
+                    { "type": "gasAtLeast", "value": 25 }
+                  ]
+                }
+              },
+              {
+                "type": "trainUnit",
+                "unit": "Terran_Siege_Tank_Tank_Mode",
+                "count": 4,
+                "when": { "type": "gasAtLeast", "value": 100 }
+              },
+              {
+                "type": "trainUnit",
+                "unit": "Terran_Vulture",
+                "count": 6,
+                "when": { "type": "ownCountAtLeast", "unit": "Terran_Factory", "value": 1, "includePending": false }
+              },
+              {
+                "type": "trainUnit",
+                "unit": "Terran_Goliath",
+                "count": 2,
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    { "type": "ownCountAtLeast", "unit": "Terran_Armory", "value": 1, "includePending": false },
+                    { "type": "gasAtLeast", "value": 50 }
+                  ]
+                }
+              },
+              {
+                "type": "trainUnit",
+                "unit": "Terran_Firebat",
+                "count": { "weight": "support", "min": 2, "max": 4 },
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    { "type": "enemyRaceIs", "race": "Zerg" },
+                    { "type": "ownCountAtLeast", "unit": "Terran_Academy", "value": 1, "includePending": false },
+                    { "type": "ownCountAtLeast", "unit": "Terran_Medic", "value": 2, "includePending": true },
+                    { "type": "gasAtLeast", "value": 25 }
+                  ]
+                }
+              },
+              {
+                "type": "trainUnit",
+                "unit": "Terran_Medic",
+                "count": { "weight": "support", "min": 4, "max": 7 },
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    { "type": "ownCountAtLeast", "unit": "Terran_Academy", "value": 1, "includePending": false },
+                    { "type": "ownCountAtLeast", "unit": "Terran_Marine", "value": 14, "includePending": false },
+                    { "type": "gasAtLeast", "value": 25 }
+                  ]
+                }
+              },
+              {
+                "type": "trainUnit",
+                "unit": "Terran_Marine",
+                "count": { "weight": "army", "min": 15, "max": 24 }
+              },
+              {
+                "type": "trainUnit",
+                "unit": "Terran_Siege_Tank_Tank_Mode",
+                "count": { "weight": "tech", "min": 4, "max": 8 },
+                "when": { "type": "gasAtLeast", "value": 100 }
+              },
+              {
+                "type": "trainUnit",
+                "unit": "Terran_Goliath",
+                "count": { "weight": "tech", "min": 4, "max": 8 },
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    { "type": "ownCountAtLeast", "unit": "Terran_Armory", "value": 1, "includePending": false },
+                    { "type": "gasAtLeast", "value": 50 }
+                  ]
+                }
+              },
+              {
+                "type": "trainUnit",
+                "unit": "Terran_Vulture",
+                "count": { "weight": "army", "min": 8, "max": 16 },
+                "when": { "type": "ownCountAtLeast", "unit": "Terran_Factory", "value": 1, "includePending": false }
+              },
+              {
+                "type": "trainUnit",
+                "unit": "Terran_Siege_Tank_Tank_Mode",
+                "count": { "weight": "tech", "min": 8, "max": 12 },
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    { "type": "operationalBasesAtLeast", "count": 3, "minWorkers": 10 },
+                    { "type": "gasAtLeast", "value": 100 }
+                  ]
+                }
+              },
+              {
+                "type": "trainUnit",
+                "unit": "Terran_Goliath",
+                "count": { "weight": "tech", "min": 8, "max": 12 },
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    { "type": "operationalBasesAtLeast", "count": 3, "minWorkers": 10 },
+                    { "type": "ownCountAtLeast", "unit": "Terran_Armory", "value": 1, "includePending": false },
+                    { "type": "gasAtLeast", "value": 50 }
+                  ]
+                }
+              },
+              {
+                "type": "trainUnit",
+                "unit": "Terran_Vulture",
+                "count": { "weight": "army", "min": 16, "max": 24 },
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    { "type": "operationalBasesAtLeast", "count": 3, "minWorkers": 10 },
+                    { "type": "ownCountAtLeast", "unit": "Terran_Factory", "value": 1, "includePending": false }
+                  ]
+                }
+              },
               { "type": "research", "tech": "Terran_Infantry_Weapons" },
               { "type": "research", "tech": "Terran_Infantry_Armor" },
               { "type": "research", "tech": "Terran_Vehicle_Weapons" },
-              { "type": "research", "tech": "Terran_Vehicle_Plating" },
-              {
-                "type": "ensureGas",
-                "refineries": 2,
-                "workers": 3,
-                "when": { "type": "ownCountAtLeast", "unit": "Terran_Command_Center", "value": 2, "includePending": false }
-              },
-              {
-                "type": "buildBuilding",
-                "building": "Terran_Comsat_Station",
-                "count": 2,
-                "when": { "type": "ownCountAtLeast", "unit": "Terran_Command_Center", "value": 2, "includePending": false }
-              }
+              { "type": "research", "tech": "Terran_Vehicle_Plating" }
             ]
           }
         ]

@@ -77,6 +77,7 @@
         { "$ref": "#/$defs/condSupplyLeftAtMost" },
         { "$ref": "#/$defs/condSupplyUsedAtLeast" },
         { "$ref": "#/$defs/condWorkersAtLeast" },
+        { "$ref": "#/$defs/condOperationalBasesAtLeast" },
         { "$ref": "#/$defs/condArmySupplyAtLeast" },
         { "$ref": "#/$defs/condOwnCountAtLeast" },
         { "$ref": "#/$defs/condHasTech" },
@@ -168,6 +169,16 @@
       "properties": {
         "type": { "const": "workersAtLeast" },
         "value": { "$ref": "#/$defs/expr" }
+      }
+    },
+    "condOperationalBasesAtLeast": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "count"],
+      "properties": {
+        "type": { "const": "operationalBasesAtLeast" },
+        "count": { "$ref": "#/$defs/expr" },
+        "minWorkers": { "type": "number", "minimum": 0, "description": "每座基地周边至少需要的农民数，默认 10" }
       }
     },
     "condArmySupplyAtLeast": {

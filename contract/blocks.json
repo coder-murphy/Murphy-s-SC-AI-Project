@@ -125,6 +125,14 @@
       ]
     },
     {
+      "id": "operationalBasesAtLeast", "category": "cond", "title": "运作中基地数 ≥",
+      "summary": "己方已完成且周边至少有 N 个农民采矿/运作的基地数量大于等于阈值（如 3 矿且每矿 10 农民+）。",
+      "params": [
+        { "name": "count", "label": "基地数", "type": "expr", "required": true, "unit": "座" },
+        { "name": "minWorkers", "label": "单矿农民 ≥", "type": "number", "required": false, "default": 10, "min": 0, "unit": "个" }
+      ]
+    },
+    {
       "id": "armySupplyAtLeast", "category": "cond", "title": "战斗人口 ≥",
       "summary": "己方战斗单位（非农民、非建筑）人口总和大于等于阈值。",
       "params": [
