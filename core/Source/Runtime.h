@@ -292,6 +292,9 @@ public:
   BWAPI::Position homeGuardPos_;
   int homeGuardCacheFrame_;
   size_t homeGuardDepotCount_;
+  BWAPI::Position forwardAnchorPos_;
+  int forwardAnchorFrame_;
+  int forwardScvId_;
 
   // Opening worker scouts (7 workers: 1 scout; >6-player maps at 10 workers: 2nd scout).
   struct OpeningScout

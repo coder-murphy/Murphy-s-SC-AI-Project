@@ -110,6 +110,7 @@ inline bool isWorkerReserved(const Runtime& rt, int workerId)
     if (rt.openingScouts_[i].workerId == workerId) return true;
   }
   if (rt.militiaWorkerIds_.find(workerId) != rt.militiaWorkerIds_.end()) return true;
+  if (rt.forwardScvId_ >= 0 && workerId == rt.forwardScvId_) return true;
   return false;
 }
 

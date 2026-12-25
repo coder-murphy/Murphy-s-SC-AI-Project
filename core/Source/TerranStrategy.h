@@ -42,6 +42,7 @@ private:
   void resumeAbandonedBuildings(Runtime& rt);
   void repairDamagedBuildings(Runtime& rt);
   void manageBunkers(Runtime& rt);
+  void manageForwardFortification(Runtime& rt);
   void manageBasePerimeterMines(Runtime& rt);
   void manageForwardMines(Runtime& rt);
   void manageVultureMapControl(Runtime& rt);
@@ -60,5 +61,6 @@ private:
   int lastVultureWingFrame_;
   size_t vulturePatrolIdx_;
   int vultureFlankDir_;
+  int lastForwardFortFrame_;
 };
 }  // namespace scai

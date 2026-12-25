@@ -463,6 +463,9 @@ Runtime::Runtime()
   homeGuardPos_ = BWAPI::Positions::None;
   homeGuardCacheFrame_ = -100000;
   homeGuardDepotCount_ = 0;
+  forwardAnchorPos_ = BWAPI::Positions::None;
+  forwardAnchorFrame_ = -100000;
+  forwardScvId_ = -1;
   openingScouts_.clear();
   militiaWorkerIds_.clear();
   scoutCountDispatched_ = 0;
@@ -597,6 +600,9 @@ void Runtime::resetRuntime()
   homeGuardPos_ = BWAPI::Positions::None;
   homeGuardCacheFrame_ = -100000;
   homeGuardDepotCount_ = 0;
+  forwardAnchorPos_ = BWAPI::Positions::None;
+  forwardAnchorFrame_ = -100000;
+  forwardScvId_ = -1;
   openingScouts_.clear();
   militiaWorkerIds_.clear();
   scoutCountDispatched_ = 0;
