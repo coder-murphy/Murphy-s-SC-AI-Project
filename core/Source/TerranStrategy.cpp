@@ -20,7 +20,10 @@ TerranStrategy::TerranStrategy()
     lastBaseMineFrame_(-100000),
     lastForwardMineFrame_(-100000),
     lastWraithOrderFrame_(-100000),
-    wraithPatrolIdx_(0)
+    wraithPatrolIdx_(0),
+    lastVultureWingFrame_(-100000),
+    vulturePatrolIdx_(0),
+    vultureFlankDir_(1)
 {
 }
 
@@ -36,6 +39,9 @@ void TerranStrategy::reset()
   lastForwardMineFrame_ = -100000;
   lastWraithOrderFrame_ = -100000;
   wraithPatrolIdx_ = 0;
+  lastVultureWingFrame_ = -100000;
+  vulturePatrolIdx_ = 0;
+  vultureFlankDir_ = 1;
 }
 
 int TerranStrategy::countEquivalentUnits(const PlayerState& st, BWAPI::UnitType type, bool includePending) const
@@ -1336,6 +1342,7 @@ void TerranStrategy::microSpecialUnits(Runtime& rt)
 
     if (t == BWAPI::UnitTypes::Terran_Vulture)
     {
+      if (rt.mapControlVultureIds_.find(u->getID()) != rt.mapControlVultureIds_.end()) continue;
       if (u->isAttackFrame() || u->isStartingAttack()) continue;
       if (u->getOrder() == BWAPI::Orders::PlaceMine) continue;
 
@@ -1840,6 +1847,7 @@ void TerranStrategy::microSpecialUnits(Runtime& rt)
   //    plus proactive forward/map-control Spider Mines as Vultures patrol and advance.
   manageBasePerimeterMines(rt);
   manageForwardMines(rt);
+  manageVultureMapControl(rt);
 
   // 5) Overlord-sniping Cloaked Wraith wing vs Zerg.
   if (b.enemyHasZerg) microWraiths(rt);
@@ -2099,6 +2107,510 @@ void TerranStrategy::manageForwardMines(Runtime& rt)
       return;
     }
   }
+}
+
+void TerranStrategy::manageVultureMapControl(Runtime& rt)
+{
+  BWAPI::Player self = BWAPI::Broodwar->self();
+  if (!self) return;
+  const int frame = BWAPI::Broodwar->getFrameCount();
+  const PlayerState& b = rt.bb();
+  const bool hasMines = self->hasResearched(BWAPI::TechTypes::Spider_Mines);
+  const bool hasSpeed = self->getUpgradeLevel(BWAPI::UpgradeTypes::Ion_Thrusters) > 0;
+  const int mapPxW = BWAPI::Broodwar->mapWidth() * 32;
+  const int mapPxH = BWAPI::Broodwar->mapHeight() * 32;
+  const BWAPI::Position homeCenter = b.selfBase.isValid() ? baseCenter(b.selfBase) : BWAPI::Positions::None;
+
+  // 1) Collect completed Vultures & manage wing lifecycle.
+  std::vector<BWAPI::Unit> allVultures;
+  std::map<int, BWAPI::Unit> vultureById;
+  std::vector<BWAPI::Position> friendlyMines;
+  for (auto& u : self->getUnits())
+  {
+    if (!u || !u->exists() || !u->isCompleted()) continue;
+    const BWAPI::UnitType ut = u->getType();
+    if (ut == BWAPI::UnitTypes::Terran_Vulture)
+    {
+      allVultures.push_back(u);
+      vultureById[u->getID()] = u;
+    }
+    else if (ut == BWAPI::UnitTypes::Terran_Vulture_Spider_Mine)
+    {
+      friendlyMines.push_back(u->getPosition());
+    }
+  }
+
+  const int totalVultures = static_cast<int>(allVultures.size());
+  if (b.mode == "defend" && b.armySupply < 18.0)
+  {
+    rt.mapControlVultureIds_.clear();
+    return;
+  }
+  if (totalVultures < 4 || (!hasMines && !hasSpeed && totalVultures < 6))
+  {
+    rt.mapControlVultureIds_.clear();
+    return;
+  }
+
+  const size_t targetWing = (totalVultures >= 12) ? 4 : ((totalVultures >= 8) ? 3 : 2);
+  for (std::set<int>::iterator it = rt.mapControlVultureIds_.begin(); it != rt.mapControlVultureIds_.end(); )
+  {
+    std::map<int, BWAPI::Unit>::iterator vit = vultureById.find(*it);
+    if (vit == vultureById.end())
+    {
+      it = rt.mapControlVultureIds_.erase(it);
+      continue;
+    }
+    BWAPI::Unit v = vit->second;
+    if (v->getSpiderMineCount() == 0 && v->getHitPoints() < 30)
+    {
+      it = rt.mapControlVultureIds_.erase(it);
+      continue;
+    }
+    ++it;
+  }
+
+  if (rt.mapControlVultureIds_.size() < targetWing)
+  {
+    std::vector<BWAPI::Unit> candidates;
+    for (size_t i = 0; i < allVultures.size(); ++i)
+    {
+      BWAPI::Unit v = allVultures[i];
+      if (rt.mapControlVultureIds_.find(v->getID()) != rt.mapControlVultureIds_.end()) continue;
+      if (v->getHitPoints() < 55) continue;
+      candidates.push_back(v);
+    }
+    std::sort(candidates.begin(), candidates.end(), [&](BWAPI::Unit a, BWAPI::Unit c)
+    {
+      const bool aStrike = (rt.strikeSquadIds_.find(a->getID()) != rt.strikeSquadIds_.end());
+      const bool cStrike = (rt.strikeSquadIds_.find(c->getID()) != rt.strikeSquadIds_.end());
+      if (aStrike != cStrike) return !aStrike && cStrike;
+      if (a->getSpiderMineCount() != c->getSpiderMineCount())
+        return a->getSpiderMineCount() > c->getSpiderMineCount();
+      return a->getHitPoints() > c->getHitPoints();
+    });
+    for (size_t i = 0; i < candidates.size() && rt.mapControlVultureIds_.size() < targetWing; ++i)
+    {
+      const int id = candidates[i]->getID();
+      rt.mapControlVultureIds_.insert(id);
+      rt.strikeSquadIds_.erase(id);
+    }
+  }
+
+  std::vector<BWAPI::Unit> wing;
+  wing.reserve(rt.mapControlVultureIds_.size());
+  for (std::set<int>::const_iterator it = rt.mapControlVultureIds_.begin(); it != rt.mapControlVultureIds_.end(); ++it)
+  {
+    std::map<int, BWAPI::Unit>::iterator vit = vultureById.find(*it);
+    if (vit != vultureById.end()) wing.push_back(vit->second);
+  }
+  if (wing.empty()) return;
+
+  // 2) Cluster neutral/enemy expansions & build flanking patrol ring.
+  struct MinCluster { double sx, sy; int cnt; };
+  std::vector<MinCluster> clusters;
+  for (size_t i = 0; i < b.mineralSpots.size(); ++i)
+  {
+    const BWAPI::Position& mp = b.mineralSpots[i].pos;
+    if (!mp.isValid()) continue;
+    int match = -1;
+    for (size_t c = 0; c < clusters.size(); ++c)
+    {
+      const double cx = clusters[c].sx / clusters[c].cnt;
+      const double cy = clusters[c].sy / clusters[c].cnt;
+      const double dx = mp.x - cx;
+      const double dy = mp.y - cy;
+      if (dx * dx + dy * dy <= (9.0 * 32.0) * (9.0 * 32.0))
+      {
+        match = static_cast<int>(c);
+        break;
+      }
+    }
+    if (match >= 0)
+    {
+      clusters[static_cast<size_t>(match)].sx += mp.x;
+      clusters[static_cast<size_t>(match)].sy += mp.y;
+      clusters[static_cast<size_t>(match)].cnt += 1;
+    }
+    else
+    {
+      clusters.push_back(MinCluster{ static_cast<double>(mp.x), static_cast<double>(mp.y), 1 });
+    }
+  }
+
+  std::vector<BWAPI::Position> expDenialCenters;
+  std::vector<BWAPI::Position> patrol;
+  auto isExcludedBase = [&](const BWAPI::Position& p) -> bool
+  {
+    for (size_t d = 0; d < b.ownDepotPos.size(); ++d)
+    {
+      if (p.getDistance(b.ownDepotPos[d]) <= 16.0 * 32.0) return true;
+    }
+    if (b.allyExists && b.allyBase.isValid() &&
+        p.getDistance(baseCenter(b.allyBase)) <= 14.0 * 32.0)
+      return true;
+    return false;
+  };
+
+  for (size_t c = 0; c < clusters.size(); ++c)
+  {
+    if (clusters[c].cnt < 4) continue;
+    const BWAPI::Position cp(static_cast<int>(clusters[c].sx / clusters[c].cnt),
+                             static_cast<int>(clusters[c].sy / clusters[c].cnt));
+    if (!cp.isValid() || isExcludedBase(cp)) continue;
+    patrol.push_back(cp);
+    bool mined = false;
+    for (size_t m = 0; m < friendlyMines.size(); ++m)
+    {
+      if (friendlyMines[m].getDistance(cp) <= 7.0 * 32.0) { mined = true; break; }
+    }
+    if (!mined) expDenialCenters.push_back(cp);
+  }
+
+  for (size_t i = 0; i < b.allStartLocations.size(); ++i)
+  {
+    const BWAPI::TilePosition& tp = b.allStartLocations[i];
+    if (!tp.isValid()) continue;
+    const BWAPI::Position sp = baseCenter(tp);
+    if (isExcludedBase(sp)) continue;
+    bool dup = false;
+    for (size_t p = 0; p < patrol.size(); ++p)
+    {
+      if (patrol[p].getDistance(sp) <= 10.0 * 32.0) { dup = true; break; }
+    }
+    if (!dup) patrol.push_back(sp);
+  }
+
+  if (!patrol.empty())
+  {
+    const double midX = mapPxW * 0.5;
+    const double midY = mapPxH * 0.5;
+    const double baseAng = homeCenter.isValid()
+                               ? std::atan2(homeCenter.y - midY, homeCenter.x - midX)
+                               : 0.0;
+    const double twoPi = 6.283185307179586;
+    auto arcOffset = [&](const BWAPI::Position& p) -> double
+    {
+      double diff = (std::atan2(p.y - midY, p.x - midX) - baseAng) * vultureFlankDir_;
+      while (diff < 0.0) diff += twoPi;
+      while (diff >= twoPi) diff -= twoPi;
+      return diff;
+    };
+    std::sort(patrol.begin(), patrol.end(), [&](const BWAPI::Position& a, const BWAPI::Position& c)
+    {
+      return arcOffset(a) < arcOffset(c);
+    });
+  }
+
+  // Helper to steer away from heavy anti-light defense while preserving flank sweep.
+  auto issueKite = [&](BWAPI::Unit v, const BWAPI::Position& threatPos, double lateralWeight)
+  {
+    const BWAPI::Position vp = v->getPosition();
+    double ax = static_cast<double>(vp.x - threatPos.x);
+    double ay = static_cast<double>(vp.y - threatPos.y);
+    const double al = std::sqrt(ax * ax + ay * ay);
+    if (al > 1.0) { ax /= al; ay /= al; } else { ax = 1.0; ay = 0.0; }
+    double vx = ax;
+    double vy = ay;
+    if (lateralWeight > 0.0)
+    {
+      const double lx = -ay * vultureFlankDir_;
+      const double ly = ax * vultureFlankDir_;
+      vx = ax * (1.0 - lateralWeight) + lx * lateralWeight;
+      vy = ay * (1.0 - lateralWeight) + ly * lateralWeight;
+      const double vl = std::sqrt(vx * vx + vy * vy);
+      if (vl > 1.0) { vx /= vl; vy /= vl; }
+    }
+    const BWAPI::Position kitePos(
+        std::max(64, std::min(mapPxW - 64, vp.x + static_cast<int>(vx * 4.5 * 32.0))),
+        std::max(64, std::min(mapPxH - 64, vp.y + static_cast<int>(vy * 4.5 * 32.0))));
+    if (kitePos.isValid() && rt.allowAction(ApmPriority::Micro) && v->move(kitePos))
+      rt.commitAction();
+  };
+
+  auto isHeavyThreat = [](const BWAPI::UnitType& et) -> bool
+  {
+    return et == BWAPI::UnitTypes::Protoss_Photon_Cannon ||
+           et == BWAPI::UnitTypes::Zerg_Sunken_Colony ||
+           et == BWAPI::UnitTypes::Terran_Bunker ||
+           et == BWAPI::UnitTypes::Terran_Siege_Tank_Tank_Mode ||
+           et == BWAPI::UnitTypes::Terran_Siege_Tank_Siege_Mode ||
+           et == BWAPI::UnitTypes::Protoss_Dragoon ||
+           et == BWAPI::UnitTypes::Terran_Goliath ||
+           et == BWAPI::UnitTypes::Zerg_Lurker ||
+           et == BWAPI::UnitTypes::Zerg_Ultralisk ||
+           et == BWAPI::UnitTypes::Protoss_Reaver ||
+           et == BWAPI::UnitTypes::Protoss_Archon;
+  };
+
+  auto isStaticHeavy = [](const BWAPI::UnitType& et) -> bool
+  {
+    return et == BWAPI::UnitTypes::Protoss_Photon_Cannon ||
+           et == BWAPI::UnitTypes::Zerg_Sunken_Colony ||
+           et == BWAPI::UnitTypes::Terran_Bunker ||
+           et == BWAPI::UnitTypes::Terran_Siege_Tank_Siege_Mode;
+  };
+
+  // 3) Per-Vulture tactical micro (danger swerve, expansion denial mining, worker raid, skirmish kite).
+  std::vector<BWAPI::Unit> navigators;
+  navigators.reserve(wing.size());
+  bool swervedAway = false;
+  for (size_t i = 0; i < wing.size(); ++i)
+  {
+    BWAPI::Unit v = wing[i];
+    if (v->isAttackFrame() || v->isStartingAttack()) continue;
+    if (v->getOrder() == BWAPI::Orders::PlaceMine) continue;
+    const BWAPI::Position vp = v->getPosition();
+
+    BWAPI::Unit nearestWorker = nullptr;
+    int bestWorkerDist = 11 * 32 + 1;
+    BWAPI::Unit nearestGround = nullptr;
+    int bestGroundDist = static_cast<int>(7.5 * 32) + 1;
+    int heavyCount9 = 0;
+    int heavyCount8 = 0;
+    bool staticHeavyClose = false;
+    double txSum = 0.0, tySum = 0.0;
+    int threatCnt = 0;
+    for (BWAPI::Player e : BWAPI::Broodwar->enemies())
+    {
+      if (!e || e->isDefeated()) continue;
+      for (auto& eu : e->getUnits())
+      {
+        if (!eu || !eu->exists()) continue;
+        const BWAPI::UnitType et = eu->getType();
+        if (et.isFlyer() || et.isBeacon() || et.isSpecialBuilding()) continue;
+        const int d = v->getDistance(eu);
+        if (d > 11 * 32) continue;
+        if (et.isWorker())
+        {
+          if (d < bestWorkerDist) { bestWorkerDist = d; nearestWorker = eu; }
+        }
+        else if (isHeavyThreat(et))
+        {
+          if (d <= 9 * 32)
+          {
+            ++heavyCount9;
+            txSum += eu->getPosition().x;
+            tySum += eu->getPosition().y;
+            ++threatCnt;
+          }
+          if (d <= 8 * 32) ++heavyCount8;
+          if (isStaticHeavy(et) && d <= static_cast<int>(8.5 * 32)) staticHeavyClose = true;
+        }
+        else if (!et.isBuilding() && d < bestGroundDist)
+        {
+          bestGroundDist = d;
+          nearestGround = eu;
+        }
+      }
+    }
+
+    // Danger swerve away from heavy defenses/tanks/groups or when low HP under fire.
+    if (heavyCount9 >= 2 || staticHeavyClose || (v->getHitPoints() < 32 && v->isUnderAttack()))
+    {
+      const BWAPI::Position threatCenter = (threatCnt > 0)
+          ? BWAPI::Position(static_cast<int>(txSum / threatCnt), static_cast<int>(tySum / threatCnt))
+          : (nearestGround ? nearestGround->getPosition() : homeCenter);
+      if (threatCenter.isValid())
+      {
+        issueKite(v, threatCenter, 0.30);
+        swervedAway = true;
+      }
+      continue;
+    }
+
+    // Expansion-denial mining on unmined neutral/enemy mineral clusters.
+    if (hasMines && v->getSpiderMineCount() >= 1 && frame - lastMineFrame_ >= 8)
+    {
+      bool nearExpDenial = false;
+      for (size_t e = 0; e < expDenialCenters.size(); ++e)
+      {
+        if (vp.getDistance(expDenialCenters[e]) <= 6.5 * 32.0) { nearExpDenial = true; break; }
+      }
+      if (nearExpDenial)
+      {
+        bool safe = true;
+        for (size_t m = 0; m < friendlyMines.size(); ++m)
+        {
+          if (friendlyMines[m].getDistance(vp) < 5.5 * 32.0) { safe = false; break; }
+        }
+        if (safe)
+        {
+          for (size_t m = 0; m < b.mineralSpots.size(); ++m)
+          {
+            if (b.mineralSpots[m].pos.getDistance(vp) < 2.2 * 32.0) { safe = false; break; }
+          }
+        }
+        if (safe)
+        {
+          for (auto& f : self->getUnits())
+          {
+            if (!f || !f->exists() || f->getID() == v->getID()) continue;
+            const BWAPI::UnitType ft = f->getType();
+            if (ft.isFlyer() || ft == BWAPI::UnitTypes::Terran_Vulture ||
+                ft == BWAPI::UnitTypes::Terran_Vulture_Spider_Mine)
+              continue;
+            if (f->getDistance(vp) < static_cast<int>(2.5 * 32)) { safe = false; break; }
+          }
+        }
+        if (safe && rt.allowAction(ApmPriority::Standard) &&
+            v->useTech(BWAPI::TechTypes::Spider_Mines, vp))
+        {
+          rt.commitAction();
+          lastMineFrame_ = frame;
+          friendlyMines.push_back(vp);
+          rt.recordEvent("cmd: vulture wing deny-mine expansion at (" +
+                         std::to_string(vp.x / 32) + "," + std::to_string(vp.y / 32) + ")");
+          continue;
+        }
+      }
+    }
+
+    // Flank worker raid when enemy mineral line is lightly guarded.
+    if (nearestWorker && heavyCount8 < 2)
+    {
+      const int cd = v->getGroundWeaponCooldown();
+      if (cd == 0)
+      {
+        if (v->getOrder() != BWAPI::Orders::AttackUnit || v->getOrderTarget() != nearestWorker)
+        {
+          if (rt.allowAction(ApmPriority::Micro) && v->attack(nearestWorker))
+            rt.commitAction();
+        }
+      }
+      else if (cd > 4 && bestWorkerDist <= static_cast<int>(5.5 * 32))
+      {
+        issueKite(v, nearestWorker->getPosition(), 0.25);
+      }
+      continue;
+    }
+
+    // Opportunistic skirmish kite against stray enemy ground units.
+    if (nearestGround)
+    {
+      if (hasMines && v->getSpiderMineCount() >= 2 && frame - lastMineFrame_ >= 8 &&
+          bestGroundDist >= static_cast<int>(2.2 * 32) && bestGroundDist <= static_cast<int>(7.5 * 32))
+      {
+        bool safe = true;
+        for (size_t m = 0; m < friendlyMines.size(); ++m)
+        {
+          if (friendlyMines[m].getDistance(vp) < 2.5 * 32.0) { safe = false; break; }
+        }
+        if (safe)
+        {
+          for (auto& f : self->getUnits())
+          {
+            if (!f || !f->exists() || f->getID() == v->getID()) continue;
+            const BWAPI::UnitType ft = f->getType();
+            if (ft.isFlyer() || ft == BWAPI::UnitTypes::Terran_Vulture ||
+                ft == BWAPI::UnitTypes::Terran_Vulture_Spider_Mine)
+              continue;
+            if (f->getDistance(vp) < static_cast<int>(2.5 * 32)) { safe = false; break; }
+          }
+        }
+        if (safe && rt.allowAction(ApmPriority::Critical) &&
+            v->useTech(BWAPI::TechTypes::Spider_Mines, vp))
+        {
+          rt.commitAction();
+          lastMineFrame_ = frame;
+          friendlyMines.push_back(vp);
+          continue;
+        }
+      }
+      const int cd = v->getGroundWeaponCooldown();
+      if (cd == 0)
+      {
+        if (v->getOrder() != BWAPI::Orders::AttackUnit || v->getOrderTarget() != nearestGround)
+        {
+          if (rt.allowAction(ApmPriority::Micro) && v->attack(nearestGround))
+            rt.commitAction();
+        }
+      }
+      else if (cd > 4 && bestGroundDist <= static_cast<int>(5.5 * 32))
+      {
+        issueKite(v, nearestGround->getPosition(), 0.25);
+      }
+      continue;
+    }
+
+    navigators.push_back(v);
+  }
+
+  // 4) Coordinated flank-ring navigation (every 18 frames).
+  if (patrol.empty() || frame - lastVultureWingFrame_ < 18) return;
+  lastVultureWingFrame_ = frame;
+  if (vulturePatrolIdx_ >= patrol.size()) vulturePatrolIdx_ = 0;
+
+  if (swervedAway)
+  {
+    vulturePatrolIdx_ = (vulturePatrolIdx_ + 1) % patrol.size();
+    if (vulturePatrolIdx_ == 0) vultureFlankDir_ = -vultureFlankDir_;
+  }
+  if (navigators.empty()) return;
+
+  double wx = 0.0, wy = 0.0;
+  for (size_t i = 0; i < navigators.size(); ++i)
+  {
+    wx += navigators[i]->getPosition().x;
+    wy += navigators[i]->getPosition().y;
+  }
+  const BWAPI::Position wingCenter(static_cast<int>(wx / navigators.size()),
+                                   static_cast<int>(wy / navigators.size()));
+
+  BWAPI::Position goal = patrol[vulturePatrolIdx_];
+  bool goalNeedsMine = false;
+  if (hasMines)
+  {
+    for (size_t i = 0; i < navigators.size(); ++i)
+    {
+      if (navigators[i]->getSpiderMineCount() >= 1)
+      {
+        for (size_t e = 0; e < expDenialCenters.size(); ++e)
+        {
+          if (expDenialCenters[e].getDistance(goal) <= 8.0 * 32.0) { goalNeedsMine = true; break; }
+        }
+        break;
+      }
+    }
+  }
+  if (wingCenter.getDistance(goal) <= 5.5 * 32.0 && !goalNeedsMine)
+  {
+    vulturePatrolIdx_ = (vulturePatrolIdx_ + 1) % patrol.size();
+    if (vulturePatrolIdx_ == 0) vultureFlankDir_ = -vultureFlankDir_;
+    goal = patrol[vulturePatrolIdx_];
+  }
+
+  // Prefer nearby unmined expansion spots within 24 tiles when wing has mines.
+  if (hasMines)
+  {
+    bool anyMine = false;
+    for (size_t i = 0; i < navigators.size(); ++i)
+      if (navigators[i]->getSpiderMineCount() >= 1) { anyMine = true; break; }
+    if (anyMine)
+    {
+      BWAPI::Position bestDeny = BWAPI::Positions::None;
+      double bestDenyD = 24.0 * 32.0;
+      for (size_t e = 0; e < expDenialCenters.size(); ++e)
+      {
+        const double d = wingCenter.getDistance(expDenialCenters[e]);
+        if (d < bestDenyD) { bestDenyD = d; bestDeny = expDenialCenters[e]; }
+      }
+      if (bestDeny.isValid()) goal = bestDeny;
+    }
+  }
+
+  BWAPI::Unitset batch;
+  for (size_t i = 0; i < navigators.size(); ++i)
+  {
+    BWAPI::Unit v = navigators[i];
+    if (v->getOrder() == BWAPI::Orders::Move &&
+        v->getOrderTargetPosition().isValid() &&
+        v->getOrderTargetPosition().getDistance(goal) <= 5 * 32)
+      continue;
+    batch.insert(v);
+  }
+  if (!batch.empty() && rt.allowAction(ApmPriority::Standard) && batch.move(goal))
+    rt.commitAction();
 }
 
 void TerranStrategy::microWraiths(Runtime& rt)

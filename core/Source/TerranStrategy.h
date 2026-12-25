@@ -44,6 +44,7 @@ private:
   void manageBunkers(Runtime& rt);
   void manageBasePerimeterMines(Runtime& rt);
   void manageForwardMines(Runtime& rt);
+  void manageVultureMapControl(Runtime& rt);
   void microWraiths(Runtime& rt);
 
   std::map<int, int> resumeTriedFrame_;
@@ -56,5 +57,8 @@ private:
   int lastForwardMineFrame_;
   int lastWraithOrderFrame_;
   size_t wraithPatrolIdx_;
+  int lastVultureWingFrame_;
+  size_t vulturePatrolIdx_;
+  int vultureFlankDir_;
 };
 }  // namespace scai

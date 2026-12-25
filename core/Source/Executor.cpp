@@ -2167,6 +2167,9 @@ void issueArmyOrder(Runtime& rt, const Order& o)
     BWAPI::Unit u = b.combatUnits[i];
     if (!u || !u->exists() || u->isLoaded()) continue;
     if (b.enemyHasZerg && u->getType() == BWAPI::UnitTypes::Terran_Wraith) continue;
+    if (u->getType() == BWAPI::UnitTypes::Terran_Vulture &&
+        rt.mapControlVultureIds_.find(u->getID()) != rt.mapControlVultureIds_.end())
+      continue;
     army.push_back(u);
   }
 

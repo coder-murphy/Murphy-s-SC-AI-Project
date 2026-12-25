@@ -279,6 +279,7 @@ public:
 
   // 2-squad wave reinforcement & high-ground cohesion staging (prevents 1-by-1 trickle attacks).
   std::set<int> strikeSquadIds_;
+  std::set<int> mapControlVultureIds_;
   StrikePhase strikePhase_;
   BWAPI::Position strikeRallyPos_;
   int strikeRegroupUntilFrame_;

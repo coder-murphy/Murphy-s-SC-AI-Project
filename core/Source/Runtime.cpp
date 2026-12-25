@@ -450,6 +450,7 @@ Runtime::Runtime()
   defendAnchor_ = BWAPI::Positions::None;
   defendAnchorUntilFrame_ = 0;
   strikeSquadIds_.clear();
+  mapControlVultureIds_.clear();
   strikePhase_ = StrikePhase::Idle;
   strikeRallyPos_ = BWAPI::Positions::None;
   strikeRegroupUntilFrame_ = 0;
@@ -583,6 +584,7 @@ void Runtime::resetRuntime()
   defendAnchor_ = BWAPI::Positions::None;
   defendAnchorUntilFrame_ = 0;
   strikeSquadIds_.clear();
+  mapControlVultureIds_.clear();
   strikePhase_ = StrikePhase::Idle;
   strikeRallyPos_ = BWAPI::Positions::None;
   strikeRegroupUntilFrame_ = 0;
