@@ -499,6 +499,21 @@ public:
   };
 
 private:
+  // Match-report data only. Individual kill credit comes from BWAPI counters,
+  // never from assigning all enemy deaths to the reporting bot.
+  struct PlayerReview
+  {
+    std::string name, race, side;
+    int lostM = 0, lostG = 0, workersLost = 0, basesLost = 0;
+    int kills = 0, deaths = 0;
+    double killedValue = 0, deadValue = 0, peakArmy = 0;
+    std::map<int, int> visits;
+    std::map<int, BWAPI::TilePosition> lastPositions;
+  };
+  std::map<int, PlayerReview> reviewPlayers_;
+  std::string reviewTerrain_;
+  int nextReviewFrame_ = 0;
+  void sampleReview();
   std::vector<BattleRecord> battles_;
   std::vector<TimelinePoint> timeline_;
   int nextBattleId_;

@@ -2585,6 +2585,16 @@ void Runtime::onUnitDestroy(BWAPI::Unit unit)
   const double sup = static_cast<double>(ut.supplyRequired()) * 0.5;
   if (m <= 0 && g <= 0 && sup <= 0.0) return;
 
+  auto player = reviewPlayers_.find(owner->getID());
+  if (player != reviewPlayers_.end())
+  {
+    auto& loss = player->second;
+    loss.lostM += m;
+    loss.lostG += g;
+    if (ut.isWorker()) ++loss.workersLost;
+    if (ut.isResourceDepot()) ++loss.basesLost;
+  }
+
   if (isSelf)
   {
     cumSelfLostM_ += m;
@@ -2784,8 +2794,52 @@ void Runtime::onUnitDestroy(BWAPI::Unit unit)
   }
 }
 
+// One character per build tile for a lightweight terrain backdrop. Movement
+// samples are stored separately in sparse 4x4-tile bins, bounded by map size.
+void Runtime::sampleReview()
+{
+  const int w = BWAPI::Broodwar->mapWidth(), h = BWAPI::Broodwar->mapHeight();
+  if (w <= 0 || h <= 0) return;
+  if (reviewTerrain_.empty())
+  {
+    reviewTerrain_.reserve(w * h);
+    for (int y = 0; y < h; ++y)
+      for (int x = 0; x < w; ++x)
+        reviewTerrain_ += BWAPI::Broodwar->isWalkable(x*4+2, y*4+2)
+            ? char('1' + std::min(2, BWAPI::Broodwar->getGroundHeight(x, y) / 2)) : '0';
+  }
+  for (auto& entry : reviewPlayers_)
+  {
+    auto p = BWAPI::Broodwar->getPlayer(entry.first);
+    if (!p) continue;
+    auto& data = entry.second;
+    if (data.race == "U") data.race = raceToShort(p->getRace());
+    double strength = 0;
+    std::map<int, BWAPI::TilePosition> current;
+    for (auto u : p->getUnits())
+    {
+      if (!u || !u->exists() || !u->isCompleted() || u->isLoaded() ||
+          !isCombatType(u->getType()) || !u->getPosition().isValid()) continue;
+      const BWAPI::TilePosition pos(u->getPosition());
+      const auto previous = data.lastPositions.find(u->getID());
+      // No invented paths through fog, and no repeated hits for parked units.
+      if (previous != data.lastPositions.end() && previous->second != pos)
+        ++data.visits[(pos.y / 4) * ((w + 3) / 4) + pos.x / 4];
+      current[u->getID()] = pos;
+      strength += u->getType().supplyRequired() * 0.5;
+    }
+    data.lastPositions.swap(current);
+    data.peakArmy = std::max(data.peakArmy, strength);
+  }
+}
+
 void Runtime::updateBattleTelemetry()
 {
+  if (bb_.frame >= nextReviewFrame_ && !reviewPlayers_.empty())
+  {
+    sampleReview();
+    nextReviewFrame_ = bb_.frame + 72;
+  }
   for (size_t i = 0; i < battles_.size(); ++i)
   {
     BattleRecord& br = battles_[i];
@@ -2905,6 +2959,8 @@ void Runtime::exportMatchReport(bool isFinal, bool isWinner)
   s.reserve(32768);
   s += "{\n";
   s += "  \"meta\": {\n";
+  s += "    \"mapWidth\": " + std::to_string(BWAPI::Broodwar->mapWidth()) + ",\n";
+  s += "    \"mapHeight\": " + std::to_string(BWAPI::Broodwar->mapHeight()) + ",\n";
   s += "    \"timestamp\": \"" + jsonEsc(isoTimestamp()) + "\",\n";
   s += "    \"playerId\": \"" + jsonEsc(matchSelfName_) + "\",\n";
   s += "    \"selfRace\": \"" + jsonEsc(matchSelfRace_) + "\",\n";
@@ -2960,6 +3016,55 @@ void Runtime::exportMatchReport(bool isFinal, bool isWinner)
   s += "    \"totalBattles\": " + std::to_string(battles_.size()) + "\n";
   s += "  },\n";
 
+  s += "  \"terrain\": \"" + reviewTerrain_ + "\",\n";
+  s += "  \"players\": [\n";
+  bool firstReview = true;
+  const int columns = (BWAPI::Broodwar->mapWidth() + 3) / 4;
+  for (auto& entry : reviewPlayers_)
+  {
+    auto& d = entry.second;
+    if (auto player = BWAPI::Broodwar->getPlayer(entry.first))
+    {
+      // Read both sides of the ratio from the same per-type score counters.
+      // Retain previously seen scores if a departing player's stats disappear.
+      int kills = 0, deaths = 0;
+      double killedValue = 0, deadValue = 0;
+      for (const auto type : BWAPI::UnitTypes::allUnitTypes())
+      {
+        if (type.getID() >= BWAPI::UnitTypes::None.getID()) continue;
+        const double value = type.mineralPrice() + 1.5 * type.gasPrice();
+        if (value <= 0) continue;
+        const int k = std::max(0, player->killedUnitCount(type));
+        const int n = std::max(0, player->deadUnitCount(type));
+        kills += k;
+        deaths += n;
+        killedValue += k * value;
+        deadValue += n * value;
+      }
+      if (kills >= d.kills) { d.kills = kills; d.killedValue = killedValue; }
+      if (deaths >= d.deaths) { d.deaths = deaths; d.deadValue = deadValue; }
+    }
+    if (!firstReview) s += ",\n";
+    firstReview = false;
+    s += "    {\"id\":" + std::to_string(entry.first) + ",\"side\":\"" + d.side +
+         "\",\"name\":\"" + jsonEsc(d.name) + "\",\"race\":\"" + d.race +
+         "\",\"kills\":" + std::to_string(d.kills) + ",\"deaths\":" + std::to_string(d.deaths) +
+         ",\"killedValue\":" + fmtFixed1(d.killedValue) + ",\"deadValue\":" + fmtFixed1(d.deadValue) +
+         ",\"lostM\":" + std::to_string(d.lostM) + ",\"lostG\":" + std::to_string(d.lostG) +
+         ",\"workersLost\":" + std::to_string(d.workersLost) + ",\"basesLost\":" + std::to_string(d.basesLost) +
+         ",\"peakArmy\":" + fmtFixed1(d.peakArmy) + ",\"visits\":[";
+    bool firstCell = true;
+    for (const auto& cell : d.visits)
+    {
+      if (columns <= 0) break;
+      if (!firstCell) s += ",";
+      firstCell = false;
+      s += "[" + std::to_string(cell.first % columns * 4) + "," +
+           std::to_string(cell.first / columns * 4) + "," + std::to_string(cell.second) + "]";
+    }
+    s += "]}";
+  }
+  s += "\n  ],\n";
   s += "  \"battles\": [\n";
   for (size_t i = 0; i < reportBattles.size(); ++i)
   {
@@ -2971,6 +3076,7 @@ void Runtime::exportMatchReport(bool isFinal, bool isWinner)
     const double ev = static_cast<double>(br.enemyLostM) + static_cast<double>(br.enemyLostG) * 1.5;
     s += "    {\n";
     s += "      \"id\": " + std::to_string(br.id) + ",\n";
+    s += "      \"major\": " + std::string(isMajorBattle(br) ? "true" : "false") + ",\n";
     s += "      \"startSec\": " + std::to_string(br.startSec) + ",\n";
     s += "      \"endSec\": " + std::to_string(br.endSec) + ",\n";
     s += "      \"clock\": \"" + fmtClock(br.startSec) + "-" + fmtClock(br.endSec) + "\",\n";
@@ -3093,6 +3199,13 @@ void Runtime::captureMatchParticipants()
   matchSelfRaceShort_ = raceToShort(self->getRace());
   matchMapName_ = BWAPI::Broodwar->mapName();
   matchParticipants_.clear();
+  reviewPlayers_.clear();
+  reviewTerrain_.clear();
+  nextReviewFrame_ = 0;
+  auto& me = reviewPlayers_[self->getID()];
+  me.name = matchSelfName_;
+  me.race = matchSelfRaceShort_;
+  me.side = "self";
   battles_.clear();
   timeline_.clear();
   nextBattleId_ = 1;
@@ -3124,6 +3237,10 @@ void Runtime::captureMatchParticipants()
     mp.raceShort = raceToShort(p->getRace());
     mp.isAlly = ally;
     matchParticipants_.push_back(mp);
+    auto& review = reviewPlayers_[mp.playerId];
+    review.name = mp.name;
+    review.race = mp.raceShort;
+    review.side = ally ? "ally" : "enemy";
   }
 }
 
@@ -3145,7 +3262,11 @@ void Runtime::updateParticipantRaces()
         if (ur != "U") { r = ur; break; }
       }
     }
-    if (r != "U") mp.raceShort = r;
+    if (r != "U")
+    {
+      mp.raceShort = r;
+      reviewPlayers_[mp.playerId].race = r;
+    }
   }
 }
 

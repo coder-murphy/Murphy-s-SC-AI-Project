@@ -15,6 +15,7 @@ public partial class MainWindow : Window
     private string? _clientDir;
     private HudWindow? _hud;
     private RecordsWindow? _records;
+    private ReviewWindow? _review;
     private bool _initializing = true;
     private string _apmMode = "pro";
     private int _apmCap = 550;
@@ -198,6 +199,7 @@ public partial class MainWindow : Window
                 WriteRuntimeConfig(_clientDir, out _);
             _hud?.UpdateClientDir(_clientDir);
             _records?.UpdateClientDir(_clientDir);
+            _review?.UpdateClientDir(_clientDir);
             RefreshState();
         }
     }
@@ -356,12 +358,29 @@ public partial class MainWindow : Window
         StatusText.Text = "已打开侧边态势窗（首次打开自动贴靠星际右侧，不会跟随游戏移动；可点右上角图标手动重新贴靠）。";
     }
 
+    private void OpenReview_Click(object sender, RoutedEventArgs e) => ShowReview(null);
+
+    private void ShowReview(string? player, string? timestamp = null)
+    {
+        if (!TryGetClientDir(out var dir)) return;
+        if (_review == null)
+        {
+            _review = new ReviewWindow { Owner = this };
+            _review.Closed += (_, _) => _review = null;
+            _review.Show();
+        }
+        _review.UpdateClientDir(dir, player, timestamp);
+        if (_review.WindowState == WindowState.Minimized) _review.WindowState = WindowState.Normal;
+        _review.Activate();
+    }
+
     private void OpenRecords_Click(object sender, RoutedEventArgs e)
     {
         if (!TryGetClientDir(out var dir)) return;
         if (_records == null || !_records.IsLoaded)
         {
             _records = new RecordsWindow(dir) { Owner = this };
+            _records.ReviewRequested += ShowReview;
             _records.Closed += (_, _) => _records = null;
             _records.Show();
         }

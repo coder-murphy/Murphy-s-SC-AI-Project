@@ -10,6 +10,16 @@ namespace ScAiConfigurator;
 
 public partial class RecordsWindow : Window
 {
+    public event Action<string?, string?>? ReviewRequested;
+    private void Review_Click(object sender, RoutedEventArgs e) =>
+        ReviewRequested?.Invoke(IdSelector.SelectedItem as string, null);
+
+    private void ReviewRow_DoubleClick(object sender, System.Windows.Input.MouseButtonEventArgs e)
+    {
+        if (sender is DataGridRow { Item: MatchRow match } && e.ChangedButton == System.Windows.Input.MouseButton.Left)
+            ReviewRequested?.Invoke(IdSelector.SelectedItem as string, match.Timestamp);
+    }
+
     private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromSeconds(5) };
     private string _clientDir;
     private bool _suppressSelection;

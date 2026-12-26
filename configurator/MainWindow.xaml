@@ -39,6 +39,14 @@
                         <TextBlock Margin="8,0,0,0" Text="战绩胜负表" />
                     </StackPanel>
                 </Button>
+                <Button DockPanel.Dock="Right" Margin="0,0,10,0" Style="{StaticResource MaterialDesignOutlinedButton}"
+                        Foreground="#80D8E9" BorderBrush="#346478" Click="OpenReview_Click"
+                        ToolTip="逐场查看交战时间轴、玩家战损和行军热力图">
+                    <StackPanel Orientation="Horizontal">
+                        <materialDesign:PackIcon Kind="ChartScatterPlot" VerticalAlignment="Center" />
+                        <TextBlock Margin="8,0,0,0" Text="战略复盘" />
+                    </StackPanel>
+                </Button>
                 <materialDesign:PackIcon Kind="Robot" Width="36" Height="36" Foreground="#FFB300" VerticalAlignment="Center" />
                 <StackPanel Margin="12,0,0,0">
                     <TextBlock Text="SC AI CONFIGURATOR" FontSize="24" FontWeight="SemiBold" Foreground="White" />

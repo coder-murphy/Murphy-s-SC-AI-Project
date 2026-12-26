@@ -68,6 +68,13 @@
                        Text="读取 bwapi-data/write/match-history.jsonl" />
 
             <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                <Button Margin="0,0,8,0" Style="{StaticResource MaterialDesignOutlinedButton}"
+                        Foreground="#80D8E9" BorderBrush="#346478" Click="Review_Click" ToolTip="查看所选玩家最近一局">
+                    <StackPanel Orientation="Horizontal">
+                        <materialDesign:PackIcon Kind="ChartScatterPlot" VerticalAlignment="Center" />
+                        <TextBlock Margin="6,0,0,0" Text="战略复盘" />
+                    </StackPanel>
+                </Button>
                 <Button Margin="0,0,8,0" Style="{StaticResource MaterialDesignOutlinedButton}" Click="Refresh_Click"
                         ToolTip="立即刷新战绩表">
                     <StackPanel Orientation="Horizontal">
@@ -227,7 +234,9 @@
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="*" />
                 </Grid.RowDefinitions>
-                <TextBlock Text="最近对局明细" FontSize="13.5" FontWeight="Bold" Foreground="#FFD180" Margin="0,0,0,8" />
+                <TextBlock FontSize="13.5" FontWeight="Bold" Foreground="#FFD180" Margin="0,0,0,8">
+                    <Run Text="最近对局明细"/><Run Text="    双击对局查看复盘" FontSize="12" FontWeight="Normal" Foreground="#9FB3C8"/>
+                </TextBlock>
                 <DataGrid x:Name="MatchesGrid" Grid.Row="1"
                           AutoGenerateColumns="False" IsReadOnly="True"
                           CanUserAddRows="False" CanUserDeleteRows="False"
@@ -235,6 +244,11 @@
                           Background="#0E1522" RowBackground="#111926" AlternatingRowBackground="#151F30"
                           Foreground="#E2E8F0" BorderBrush="#233247" HorizontalGridLinesBrush="#1F2B3E"
                           FontFamily="Consolas" FontSize="11.5">
+                    <DataGrid.RowStyle>
+                        <Style TargetType="DataGridRow" BasedOn="{StaticResource {x:Type DataGridRow}}">
+                            <EventSetter Event="MouseDoubleClick" Handler="ReviewRow_DoubleClick"/>
+                        </Style>
+                    </DataGrid.RowStyle>
                     <DataGrid.ColumnHeaderStyle>
                         <Style TargetType="DataGridColumnHeader">
                             <Setter Property="Background" Value="#162133" />
