@@ -10,7 +10,7 @@ namespace scai
 //   - Compact production blocks, corner infill and ground-unit outlets.
 //   - Rescue of stranded Probes with a Shuttle.
 //   - Archon / Dark Archon 2-Templar merge production.
-//   - Unit micro: Carrier Interceptor & Reaver Scarab auto-ammo, Observer mobile detection,
+//   - Corsair interception / evasion, Observer screens, Carrier and Reaver ammo,
 //     High Templar auto Psionic Storm on enemy clusters.
 class ProtossStrategy : public IRaceStrategy
 {
@@ -44,6 +44,15 @@ private:
   bool pickedUp_ = false;
   int lastMergeFrame_;
   int lastStormFrame_;
-  int lastObserverOrderFrame_;
+  struct Flight
+  {
+    int health = -1;
+    int evadeUntil = 0;
+    bool evadePending = false;
+    int lastTurn = -1000;
+    int seen = 0;
+  };
+  std::map<int, Flight> flights_;
+  void microAir(Runtime& rt, const BWAPI::Unitset& aircraft, int frame);
 };
 }  // namespace scai

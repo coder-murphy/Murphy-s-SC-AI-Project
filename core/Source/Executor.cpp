@@ -6,6 +6,8 @@
 #include <vector>
 
 #include "PlacementUtil.h"
+#include "ProtossDefense.h"
+#include "ProtossGround.h"
 
 namespace scai
 {
@@ -141,7 +143,7 @@ void Executor::tick(Runtime& rt)
   const bool defending = (b.mode == "defend");
 
   // Compute targeted mineral/gas reservations:
-  //   - In defend mode: zero non-supply reservations so all resources immediately produce troops.
+  //   - In defend mode: fund troops first, then protect supply and the natural's defenses.
   //   - Outside defend mode: reserve for ensureSupply, ready-to-start research, and (once
   //     economy reaches 10+ workers) the active ChBuild structure when its gas requirement is
   //     within 30 of ready so Marines/Medics/Research do not starve tech buildings.
@@ -170,6 +172,7 @@ void Executor::tick(Runtime& rt)
                              demand_[ChTrain].unit.isValid() && !demand_[ChTrain].unit.isWorker();
   const bool protectFirstTroops = hasBasicCombatProd && trainIsCombat && (b.armySupply < 4.0);
   const bool needSupplyBuild = hasDemand_[ChBuild] && demand_[ChBuild].label == "ensureSupply";
+  const bool naturalDefense = hasDemand_[ChBuild] && protossDefense::isDefense(demand_[ChBuild]);
   const int essentialTurretsPerBase = (b.enemyAirSupplyPeak >= 2.0) ? 5 : 4;
   const bool turretNeedForBases =
       hasDemand_[ChBuild] &&
@@ -189,7 +192,7 @@ void Executor::tick(Runtime& rt)
       needSupplyBuild ||
       demand_[ChBuild].label == "ensureGas" ||
       ownCombatProd < 3 ||
-      protossOpening ||
+      protossOpening || naturalDefense ||
       demand_[ChBuild].unit == BWAPI::UnitTypes::Terran_Bunker ||
       demand_[ChBuild].unit == BWAPI::UnitTypes::Terran_Comsat_Station ||
       turretNeedForBases;
@@ -198,7 +201,7 @@ void Executor::tick(Runtime& rt)
       (b.armySupply < 28.0 || (self->minerals() - pendM) < 350);
 
   const double expandMinArmy = (ownDepots >= 3) ? 32.0 : ((ownDepots >= 2) ? 16.0 : 8.0);
-  if (!defending && !needUrgentSupply && !protectFirstTroops && !needSupplyBuild &&
+  if (!defending && !needUrgentSupply && !protectFirstTroops && !needSupplyBuild && !naturalDefense &&
       b.armySupply >= expandMinArmy && hasDemand_[ChExpand] && !b.expansionSites.empty())
   {
     const Demand& ed = demand_[ChExpand];
@@ -217,7 +220,8 @@ void Executor::tick(Runtime& rt)
   {
     trainReserveM += demand_[ChBuild].unit.mineralPrice();
   }
-  else if (!defending && !needUrgentSupply && expandReserveM == 0 && b.workers >= 10 &&
+  else if ((!defending || (naturalDefense && b.armySupply >= 8)) &&
+           !needUrgentSupply && expandReserveM == 0 && b.workers >= 10 &&
            hasDemand_[ChBuild] && (buildIsEssential || !armyPriorityMode))
   {
     const Demand& bd = demand_[ChBuild];
@@ -282,7 +286,7 @@ void Executor::tick(Runtime& rt)
       const bool isSupplyAction = (demand_[ch].label == "ensureSupply") || (demand_[ch].unit == supplyProvider);
       if (!isSupplyAction) continue;
     }
-    if (defending && ch == ChExpand) continue;
+    if ((defending || naturalDefense) && ch == ChExpand) continue;
     if (!defending && ch == ChBuild && expandReserveM > 0 && demand_[ch].label != "ensureSupply")
     {
       const int reqM = demand_[ch].unit.isValid() ? demand_[ch].unit.mineralPrice() : 0;
@@ -358,6 +362,8 @@ void Executor::tick(Runtime& rt)
   // Race-specialized base maintenance (12f) and unit micro (4f for crisp Vulture kiting).
   if (frame % 12 == 0) rt.raceStrategy().maintainBase(rt);
   if (frame % 4 == 0) rt.raceStrategy().microSpecialUnits(rt);
+  if (frame % 6 == 0 && self->getRace() == BWAPI::Races::Protoss)
+    protossGround::disengage(rt);
 
   // Keep idle workers mining & evenly split across mineral patches (every 6 frames).
   if (frame % 12 == 0) manageOpeningScouts(rt);
@@ -477,6 +483,10 @@ void manageEmergencyWorkerDefense(Runtime& rt)
       if (!f || !f->exists() || !f->isCompleted()) continue;
       const BWAPI::UnitType ft = f->getType();
       if (f->getDistance(threatDepotPos) > 18 * 32) continue;
+      if (ft == BWAPI::UnitTypes::Protoss_Photon_Cannon && f->isPowered())
+        localArmySupply += 3.0;
+      if (ft == BWAPI::UnitTypes::Protoss_Corsair || ft == BWAPI::UnitTypes::Protoss_Observer ||
+          ft == BWAPI::UnitTypes::Protoss_Shuttle) continue;
       if (ft == BWAPI::UnitTypes::Terran_Bunker && !f->getLoadedUnits().empty())
       {
         localArmySupply += 1.5 * static_cast<double>(f->getLoadedUnits().size());
@@ -1475,6 +1485,12 @@ bool tryBuildStructure(Runtime& rt, const Demand& d)
   {
     target = findGeyserTileForBuild(rt, mainBase, type);
   }
+  else if (protossDefense::isLocal(d))
+  {
+    const auto natural = protossDefense::natural(rt);
+    if (!natural.isValid()) return false;
+    target = rt.raceStrategy().findBuildTile(rt, natural, type);
+  }
   else if (d.placement == BuildPlacement::Expansion)
   {
     const PlayerState& st = rt.bb();
@@ -1511,7 +1527,7 @@ bool tryBuildStructure(Runtime& rt, const Demand& d)
     rt.blockBuildAttempt(d.label, BWAPI::TilePositions::None, BWAPI::Broodwar->getFrameCount());
     // A full power grid can stall production indefinitely even with spare supply.
     // Extend it one Pylon at a time, with a cap for genuinely unbuildable maps.
-    if (type.requiresPsi() && rt.bb().supplyLeft < 32 && !rt.isBuildLabelCoolingDown("extendPsi"))
+    if (!protossDefense::isLocal(d) && type.requiresPsi() && rt.bb().supplyLeft < 32 && !rt.isBuildLabelCoolingDown("extendPsi"))
     {
       const auto pylon = BWAPI::UnitTypes::Protoss_Pylon;
       const int completed = rt.countOwn(pylon, false);
@@ -1872,7 +1888,7 @@ bool shouldIssueCombatMove(BWAPI::Player self, BWAPI::Unit u, const BWAPI::Posit
   if (u->isAttackFrame() || u->isStartingAttack()) return false;
 
   const BWAPI::Order ord = u->getOrder();
-  if (ord == BWAPI::Orders::MedicHeal || ord == BWAPI::Orders::ArchonWarp ||
+  if (ord == BWAPI::Orders::MedicHeal || ord == BWAPI::Orders::CastPsionicStorm || ord == BWAPI::Orders::ArchonWarp ||
       ord == BWAPI::Orders::DarkArchonMeld || ord == BWAPI::Orders::CompletingArchonSummon) return false;
 
   // Let TerranStrategy own Vulture engagement kiting and mine deployment.
@@ -1930,6 +1946,11 @@ void issueBatchedCombatMove(Runtime& rt, const std::vector<BWAPI::Unit>& units, 
   ready.reserve(units.size());
   for (size_t i = 0; i < units.size(); ++i)
   {
+    if (units[i] && !rt.disengageUntil_.empty())
+    {
+      const auto lock = rt.disengageUntil_.find(units[i]->getID());
+      if (lock != rt.disengageUntil_.end() && BWAPI::Broodwar->getFrameCount() < lock->second) continue;
+    }
     if (shouldIssueCombatMove(self, units[i], target, forceMove))
       ready.push_back(units[i]);
   }
@@ -2074,7 +2095,12 @@ BWAPI::Position computeHomeGuardPos(Runtime& rt)
   if (b.ownDepotPos.size() >= 2 && b.selfBase.isValid())
   {
     BWAPI::Player self = BWAPI::Broodwar->self();
-    if (self)
+    if (self && self->getRace() == BWAPI::Races::Protoss)
+    {
+      const auto natural = protossDefense::natural(rt);
+      if (natural.isValid()) frontDepotTile = natural;
+    }
+    else if (self)
     {
       BWAPI::TilePosition bestExp = BWAPI::TilePositions::None;
       double bestScore = -1e18;
@@ -2207,6 +2233,7 @@ void issueArmyOrder(Runtime& rt, const Order& o)
   if (kind.empty() || kind == "none") return;
 
   const int frame = BWAPI::Broodwar->getFrameCount();
+  const bool protoss = self->getRace() == BWAPI::Races::Protoss;
   std::vector<BWAPI::Unit> army;
   army.reserve(b.combatUnits.size());
   for (size_t i = 0; i < b.combatUnits.size(); ++i)
@@ -2232,6 +2259,7 @@ void issueArmyOrder(Runtime& rt, const Order& o)
     else if (kind == "assist" || kind == "follow") target = b.allyPosValid ? b.allyPos : baseCenter(b.allyBase);
     else target = baseCenter(b.enemyBase);
   }
+  if (protoss && b.frame < b.homeAlertUntil && b.homeAlertPos.isValid()) target = b.homeAlertPos;
   if (!target.isValid()) return;
 
   if (kind == "scout")
@@ -2259,6 +2287,23 @@ void issueArmyOrder(Runtime& rt, const Order& o)
     return;
   }
 
+  const BWAPI::Position guardPos = computeHomeGuardPos(rt);
+  double stationed = 0;
+  if (protoss)
+  {
+    if ((kind == "defend" && o.target == "selfBase") || b.frame < b.homeAlertUntil)
+    {
+      rt.strikeSquadIds_.clear();
+      rt.strikePhase_ = StrikePhase::Idle;
+      rt.lastStrikeSupply_ = 0;
+      rt.lastReserveSupply_ = sumSupply(army);
+      protossGround::defend(rt, army, guardPos);
+      return;
+    }
+    if (kind == "attack" || kind == "assist" || kind == "defend" || kind == "follow")
+      stationed = protossGround::stationGuards(rt, army, guardPos);
+  }
+
   // Partition living completed combat units into forward strike squad vs home/expansion reserve.
   std::set<int> aliveIds;
   std::vector<BWAPI::Unit> strikeUnits;
@@ -2279,8 +2324,6 @@ void issueArmyOrder(Runtime& rt, const Order& o)
     if (aliveIds.find(*it) == aliveIds.end()) it = rt.strikeSquadIds_.erase(it);
     else ++it;
   }
-
-  const BWAPI::Position guardPos = computeHomeGuardPos(rt);
 
   auto localEnemyCombatSupply = [&](const BWAPI::Position& center, double radiusPx) -> double
   {
@@ -2335,7 +2378,8 @@ void issueArmyOrder(Runtime& rt, const Order& o)
       const BWAPI::UnitType ft = f->getType();
       const bool isBunker = (ft == BWAPI::UnitTypes::Terran_Bunker && !f->getLoadedUnits().empty());
       const bool isSieged = (ft == BWAPI::UnitTypes::Terran_Siege_Tank_Siege_Mode);
-      if (!isBunker && !isSieged) continue;
+      const bool isCannon = ft == BWAPI::UnitTypes::Protoss_Photon_Cannon && f->isPowered();
+      if (!isBunker && !isSieged && !isCannon) continue;
       const double df = f->getDistance(from);
       if (df > 26.0 * 32.0) continue;
       if (mainP.isValid() && f->getPosition().getDistance(mainP) >= fromMainD) continue;
@@ -2354,11 +2398,11 @@ void issueArmyOrder(Runtime& rt, const Order& o)
     // 1) Initial wave launch once a cohesive field force is ready.
     //    Account for Marines garrisoned in Bunkers and autonomous map-control/air wings so
     //    field reserveSupply never deadlocks behind o.minArmySupply.
-    const double launchThreshold = std::max(18.0, o.minArmySupply - 8.0);
+    const double launchThreshold = std::max(18.0, o.minArmySupply - (protoss ? stationed : 8.0));
     if (strikeUnits.empty() && reserveSupply + 1e-6 >= launchThreshold)
     {
       std::set<int> keepHomeIds;
-      if (b.ownDepotPos.size() >= 2 && reserveSupply >= 22.0 && guardPos.isValid())
+      if (!protoss && b.ownDepotPos.size() >= 2 && reserveSupply >= 22.0 && guardPos.isValid())
       {
         int mannedGuardBunkers = 0;
         for (auto& f : self->getUnits())
@@ -2416,7 +2460,7 @@ void issueArmyOrder(Runtime& rt, const Order& o)
       rt.strikeNextRegroupFrame_ = frame + 120;
       rt.elasticRetreatUntilFrame_ = 0;
       rt.recordEvent("squad: launch wave (" + std::to_string(static_cast<int>(strikeSupply + 0.5)) +
-                     " supply, guard=" + std::to_string(static_cast<int>(reserveSupply + 0.5)) + ")");
+                     " supply, guard=" + std::to_string(static_cast<int>(stationed + reserveSupply + 0.5)) + ")");
     }
 
     // 2) Anti-trickle wave reinforcement: hold new units at natural/choke until a full wave forms
@@ -2604,7 +2648,10 @@ void issueArmyOrder(Runtime& rt, const Order& o)
       // Elastic fighting retreat when visibly outnumbered forward of our fortified line.
       const double localEnemy = localEnemyCombatSupply(strikeCenter, 18.0 * 32.0);
       const double localAlly = localAllyCombatSupply(strikeCenter, 18.0 * 32.0);
-      const double localFriend = strikeSupply + localAlly;
+      double localFriend = localAlly;
+      for (auto unit : strikeUnits)
+        if (!protoss || unit->getDistance(strikeCenter) <= 18 * 32)
+          localFriend += unit->getType().supplyRequired() * 0.5;
       const bool outnumbered = (localEnemy >= 8.0 && localEnemy > localFriend * 1.35);
       if (outnumbered)
       {
@@ -2647,7 +2694,7 @@ void issueArmyOrder(Runtime& rt, const Order& o)
           rt.strikePhase_ = StrikePhase::Idle;
           rt.elasticRetreatUntilFrame_ = 0;
           rt.lastStrikeSupply_ = 0.0;
-          rt.lastReserveSupply_ = strikeSupply + reserveSupply;
+          rt.lastReserveSupply_ = strikeSupply + reserveSupply + stationed;
           rt.recordEvent("squad: merged back into fortified line");
           return;
         }
@@ -2660,7 +2707,7 @@ void issueArmyOrder(Runtime& rt, const Order& o)
         {
           issueBatchedCombatMove(rt, strikeUnits, rt.elasticRetreatPos_, true);
           rt.lastStrikeSupply_ = strikeSupply;
-          rt.lastReserveSupply_ = reserveSupply;
+          rt.lastReserveSupply_ = reserveSupply + stationed;
           return;
         }
       }
@@ -2754,7 +2801,7 @@ void issueArmyOrder(Runtime& rt, const Order& o)
     }
 
     rt.lastStrikeSupply_ = strikeSupply;
-    rt.lastReserveSupply_ = reserveSupply;
+    rt.lastReserveSupply_ = reserveSupply + stationed;
     return;
   }
 
@@ -2763,8 +2810,8 @@ void issueArmyOrder(Runtime& rt, const Order& o)
   {
     const BWAPI::Position enemyPos = nearestVisibleEnemyPos(b, target);
     if (enemyPos.isValid() && enemyPos.getDistance(target) <= 16.0 * 32.0) target = enemyPos;
-    rt.lastStrikeSupply_ = b.armySupply;
-    rt.lastReserveSupply_ = 0.0;
+    rt.lastStrikeSupply_ = protoss ? sumSupply(army) : b.armySupply;
+    rt.lastReserveSupply_ = stationed;
     issueBatchedCombatMove(rt, army, target, false);
     return;
   }
@@ -2950,8 +2997,8 @@ void issueArmyOrder(Runtime& rt, const Order& o)
 
   if (!target.isValid()) return;
   const bool forceMove = (kind == "follow");
-  rt.lastStrikeSupply_ = b.armySupply;
-  rt.lastReserveSupply_ = 0.0;
+  rt.lastStrikeSupply_ = protoss ? sumSupply(army) : b.armySupply;
+  rt.lastReserveSupply_ = stationed;
   issueBatchedCombatMove(rt, army, target, forceMove);
 }
 

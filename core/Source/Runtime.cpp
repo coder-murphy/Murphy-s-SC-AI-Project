@@ -9,6 +9,7 @@
 #include <cstring>
 
 #include "Executor.h"
+#include "ProtossDefense.h"
 #include "RaceStrategyFactory.h"
 
 namespace scai
@@ -595,6 +596,7 @@ void Runtime::resetRuntime()
   profile_ = Profile();
   evalEvery_ = 12;
   bb_ = PlayerState();
+  disengageUntil_.clear();
   warned_.clear();
   nodeLastRun_.clear();
   lastHp_.clear();
@@ -884,7 +886,8 @@ void Runtime::sample()
   int mineralWorkers = 0, gasWorkers = 0, idleWorkers = 0;
   double sx = 0.0, sy = 0.0;
   std::map<int, int> hpNow;
-  std::vector<BWAPI::Position> damagedOwnBuildings;
+  const bool protoss = self->getRace() == BWAPI::Races::Protoss;
+  std::vector<BWAPI::Position> damagedHomeAssets;
 
   // ---- own units: counts, pending queues, tech, workers, combat, damage ----
   for (auto& u : self->getUnits())
@@ -932,8 +935,10 @@ void Runtime::sample()
       if (u->isIdle() && !u->isConstructing()) ++idleWorkers;
     }
 
-    // The rescue Shuttle stays at home and does not count toward attack thresholds.
-    if (isCombatType(t) && t != BWAPI::UnitTypes::Protoss_Shuttle && u->isCompleted())
+    // Detection, rescue and air superiority have their own orders. They cannot
+    // hold a mineral line against ground units or satisfy an attack threshold.
+    if (isCombatType(t) && t != BWAPI::UnitTypes::Protoss_Shuttle &&
+        t != BWAPI::UnitTypes::Protoss_Observer && t != BWAPI::UnitTypes::Protoss_Corsair && u->isCompleted())
     {
       b.combatUnits.push_back(u);
       const BWAPI::Position p = u->getPosition();
@@ -949,20 +954,19 @@ void Runtime::sample()
     if (it != lastHp_.end() && hp < it->second)
     {
       b.lastDamagedAny = b.seconds;
-      if (t.isBuilding())
+      if (t.isBuilding() || t == BWAPI::UnitTypes::Protoss_Probe)
       {
         const BWAPI::Position dp = u->getPosition();
-        if (dp.isValid()) damagedOwnBuildings.push_back(dp);
+        if (dp.isValid()) damagedHomeAssets.push_back(dp);
       }
     }
     hpNow[id] = hp;
   }
 
-  // Only flag own base under attack if the damaged building is near an own depot
-  // (forward SimCity Bunkers/Turrets taking fire must not pull the entire army home).
-  for (size_t i = 0; i < damagedOwnBuildings.size(); ++i)
+  // Ignore damage to forward structures and scouts far from our depots.
+  for (size_t i = 0; i < damagedHomeAssets.size(); ++i)
   {
-    const BWAPI::Position& dp = damagedOwnBuildings[i];
+    const BWAPI::Position& dp = damagedHomeAssets[i];
     bool nearOwnBase = false;
     if (!b.ownDepotPos.empty())
     {
@@ -1421,9 +1425,8 @@ void Runtime::sample()
   }
 
   // ---- threat level ----
-  // Level 3 is strictly for genuine own base danger (own base building damaged or a combat
-  // threat within 18 tiles of an own depot), ignoring harmless Overlords, Observers, scouts,
-  // and passive buildings so we never stay pinned in defend mode after SimCity completes.
+  // A Protoss screen can warn the base before the first shots land. Ignore
+  // harmless scouts, and keep the alert through brief breaks in vision.
   bool enemyNearSelfBase = false;
   for (BWAPI::Player e : BWAPI::Broodwar->enemies())
   {
@@ -1448,25 +1451,40 @@ void Runtime::sample()
           et == BWAPI::UnitTypes::Zerg_Lurker ||
           et == BWAPI::UnitTypes::Zerg_Defiler;
       if (!isRealThreat) continue;
+      // A distant enemy turret can't raid the mineral line. Let Corsairs
+      // intercept air-only threats without pulling the ground force back.
+      if (protoss && et.canAttack() && et.groundWeapon() == BWAPI::WeaponTypes::None &&
+          et != BWAPI::UnitTypes::Protoss_Carrier && et != BWAPI::UnitTypes::Protoss_Reaver &&
+          et != BWAPI::UnitTypes::Terran_Bunker) continue;
+      const int warningRadius = (protoss ? (et.isBuilding() ? 10 : 22) : 18) * 32;
       const BWAPI::Position ep = eu->getPosition();
       if (!ep.isValid()) continue;
       if (!b.ownDepotPos.empty())
       {
         for (size_t k = 0; k < b.ownDepotPos.size(); ++k)
         {
-          if (ep.getDistance(b.ownDepotPos[k]) <= 18.0 * 32.0) { enemyNearSelfBase = true; break; }
+          if (ep.getDistance(b.ownDepotPos[k]) <= warningRadius) { enemyNearSelfBase = true; break; }
         }
       }
       else if (b.selfBase.isValid())
       {
         const BWAPI::Position selfPos(b.selfBase.x * 32 + 64, b.selfBase.y * 32 + 48);
-        if (ep.getDistance(selfPos) <= 18.0 * 32.0) enemyNearSelfBase = true;
+        if (ep.getDistance(selfPos) <= warningRadius) enemyNearSelfBase = true;
       }
-      if (enemyNearSelfBase) break;
+      if (enemyNearSelfBase)
+      {
+        if (protoss) b.homeAlertPos = ep;
+        break;
+      }
     }
   }
   int tl = 0;
-  if (b.seconds - b.lastDamagedSelf <= 6.0 || enemyNearSelfBase) tl = 3;
+  if (protoss && (enemyNearSelfBase || b.lastDamagedSelf == b.seconds))
+  {
+    if (b.lastDamagedSelf == b.seconds) b.homeAlertPos = b.lastDamagedSelfPos;
+    b.homeAlertUntil = b.frame + 10 * 24;
+  }
+  if (b.seconds - b.lastDamagedSelf <= 6.0 || enemyNearSelfBase || b.frame < b.homeAlertUntil) tl = 3;
   else if (b.seconds - b.lastDamagedAlly <= 6.0 || b.seconds - b.lastDamagedAny <= 3.0) tl = 2;
   else if (!b.visibleEnemyPos.empty()) tl = 1;
   b.threatLevel = tl;
@@ -3435,6 +3453,9 @@ void Runtime::tickPlan()
 
   runDecision(plan_.get("decision"), "d");
   evalProd(plan_.get("production"), "p", ds);
+  if (plan_.get("meta").get("name").asString() == "coop_protoss" &&
+      BWAPI::Broodwar->self() && BWAPI::Broodwar->self()->getRace() == BWAPI::Races::Protoss)
+    protossDefense::schedule(*this, ds);
 
   // Log the per-channel demand set when it changes: "demands -> train:... build:... ..."
   std::string sig = "demands ->";

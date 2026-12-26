@@ -143,6 +143,8 @@ struct PlayerState
   double lastDamagedAny;
   BWAPI::Position lastDamagedSelfPos;
   bool lastDamagedSelfPosValid;
+  int homeAlertUntil = -1;
+  BWAPI::Position homeAlertPos = BWAPI::Positions::None;
 
   bool allyExists;
   BWAPI::TilePosition selfBase;
@@ -285,6 +287,7 @@ public:
 
   // 2-squad wave reinforcement & high-ground cohesion staging (prevents 1-by-1 trickle attacks).
   std::set<int> strikeSquadIds_;
+  std::map<int, int> disengageUntil_;  // Keep squad orders from overriding a short tactical withdrawal.
   std::set<int> mapControlVultureIds_;
   StrikePhase strikePhase_;
   BWAPI::Position strikeRallyPos_;

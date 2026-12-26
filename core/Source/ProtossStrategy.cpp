@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "PlacementUtil.h"
+#include "ProtossDefense.h"
 #include "Runtime.h"
 
 namespace scai
@@ -13,8 +14,7 @@ using namespace placement;
 
 ProtossStrategy::ProtossStrategy()
   : lastMergeFrame_(-100000),
-    lastStormFrame_(-100000),
-    lastObserverOrderFrame_(-100000)
+    lastStormFrame_(-100000)
 {
 }
 
@@ -26,7 +26,7 @@ void ProtossStrategy::reset()
   pickedUp_ = false;
   lastMergeFrame_ = -100000;
   lastStormFrame_ = -100000;
-  lastObserverOrderFrame_ = -100000;
+  flights_.clear();
 }
 
 int ProtossStrategy::maxConcurrentSupplyProviders(const Runtime& rt) const
@@ -344,6 +344,7 @@ BWAPI::TilePosition ProtossStrategy::findBuildTile(const Runtime& rt, const BWAP
   const bool needsPsi = type.requiresPsi();
   const bool production = Plot(0, 0, type).production();
   const bool research = Plot(0, 0, type).research();
+  const protossDefense::Layout defense(rt, base, type);
 
   std::vector<Plot> buildings;
   std::vector<BWAPI::TilePosition> pylons;
@@ -440,6 +441,7 @@ BWAPI::TilePosition ProtossStrategy::findBuildTile(const Runtime& rt, const BWAP
               if (x + dx > 0 && y + dy > 0 && x + dx < mw && y + dy < mh &&
                   BWAPI::Broodwar->isBuildable(x + dx, y + dy, true)) score -= 0.45;
       }
+      if (!defense.score(x, y, score)) continue;
       candidates.push_back({{x, y}, score});
       if (production) slots[index(x, y)] = true;
     }
@@ -626,6 +628,7 @@ void ProtossStrategy::microSpecialUnits(Runtime& rt)
   const int maxInterceptors = self->getUpgradeLevel(BWAPI::UpgradeTypes::Carrier_Capacity) > 0 ? 8 : 4;
   const int maxScarabs = self->getUpgradeLevel(BWAPI::UpgradeTypes::Reaver_Capacity) > 0 ? 10 : 5;
   const bool hasStorm = self->hasResearched(BWAPI::TechTypes::Psionic_Storm);
+  BWAPI::Unitset aircraft;
 
   // 1) Carrier Interceptors, Reaver Scarabs, and High Templar Psionic Storm.
   for (auto& u : self->getUnits())
@@ -633,6 +636,11 @@ void ProtossStrategy::microSpecialUnits(Runtime& rt)
     if (!u || !u->exists() || !u->isCompleted()) continue;
     const BWAPI::UnitType t = u->getType();
 
+    if (t == BWAPI::UnitTypes::Protoss_Corsair || t == BWAPI::UnitTypes::Protoss_Observer)
+    {
+      aircraft.insert(u);
+      continue;
+    }
     if (t == BWAPI::UnitTypes::Protoss_Carrier)
     {
       const int total = u->getInterceptorCount() + static_cast<int>(u->getTrainingQueue().size());
@@ -680,43 +688,217 @@ void ProtossStrategy::microSpecialUnits(Runtime& rt)
     }
   }
 
-  // 2) Observer mobile detection: move to undetected cloaked/burrowed threats near army/base,
-  //    or otherwise escort the main army smoothly.
-  if (frame - lastObserverOrderFrame_ >= 24)
+  microAir(rt, aircraft, frame);
+}
+
+namespace
+{
+struct AirThreat
+{
+  BWAPI::Position pos;
+  int reach;
+  bool avoid;     // Ground AA or Scourge. Do not chase targets through this zone.
+  bool detector;
+};
+
+BWAPI::Position closestDepot(const PlayerState& b, BWAPI::Position pos)
+{
+  auto result = BWAPI::Positions::None;
+  for (const auto& depot : b.ownDepotPos)
+    if (!result.isValid() || pos.getDistance(depot) < pos.getDistance(result)) result = depot;
+  return !result.isValid() && b.selfBase.isValid() ? baseCenter(b.selfBase) : result;
+}
+
+// Score the flight out as well as the destination. A straight retreat towards
+// the Nexus can cross a second anti-air group or run into the edge of the map.
+BWAPI::Position breakAway(BWAPI::Position pos, BWAPI::Position home, const std::vector<AirThreat>& threats)
+{
+  BWAPI::Position best = BWAPI::Positions::None;
+  double bestScore = -1e18;
+  for (int i = 0; i < 12; ++i)
   {
-    lastObserverOrderFrame_ = frame;
-    BWAPI::Position cloakTarget = BWAPI::Positions::None;
-    for (BWAPI::Player e : BWAPI::Broodwar->enemies())
+    const double angle = i * 3.14159265 / 6;
+    BWAPI::Position p = pos + BWAPI::Position(int(224 * std::cos(angle)), int(224 * std::sin(angle)));
+    p.makeValid();
+    if (p.getDistance(pos) < 96) continue;
+    double score = home.isValid() ? -0.22 * p.getDistance(home) : 0.0;
+    for (const auto& t : threats)
     {
-      if (!e || e->isDefeated()) continue;
-      for (auto& eu : e->getUnits())
+      score -= std::max(0.0, t.reach + 160.0 - p.getDistance(t.pos));
+      score -= std::max(0.0, t.reach + 64.0 - ((p + pos) / 2).getDistance(t.pos));
+    }
+    if (score > bestScore) { bestScore = score; best = p; }
+  }
+  return best;
+}
+
+void flyTo(Runtime& rt, BWAPI::Unit unit, BWAPI::Position goal, ApmPriority priority)
+{
+  if (!goal.isValid()) return;
+  const auto dest = unit->getOrderTargetPosition();
+  if (unit->getOrder() == BWAPI::Orders::Move && dest.isValid() && dest.getDistance(goal) < 3 * 32) return;
+  if (unit->isIdle() && unit->getDistance(goal) < 3 * 32) return;
+  if (rt.allowAction(priority) && unit->move(goal)) rt.commitAction();
+}
+}  // namespace
+
+void ProtossStrategy::microAir(Runtime& rt, const BWAPI::Unitset& aircraft, int frame)
+{
+  using namespace BWAPI::UnitTypes;
+  if (aircraft.empty()) { flights_.clear(); return; }
+  const PlayerState& b = rt.bb();
+  const auto escort = b.armyCenterValid ? b.armyCenter : closestDepot(b, BWAPI::Positions::Origin);
+  std::vector<AirThreat> threats;
+  std::vector<BWAPI::Unit> targets, observers;
+  std::vector<BWAPI::Position> hidden;
+  for (auto enemy : BWAPI::Broodwar->enemies())
+  {
+    if (!enemy || enemy->isDefeated()) continue;
+    for (auto u : enemy->getUnits())
+    {
+      if (!u || !u->exists() || !u->getPosition().isValid()) continue;
+      const auto type = u->getType();
+      const auto pos = u->getPosition();
+      if (u->isCloaked() || u->isBurrowed())
       {
-        if (!eu || !eu->exists()) continue;
-        if (!(eu->isCloaked() || eu->isBurrowed()) || eu->isDetected()) continue;
-        const BWAPI::Position ep = eu->getPosition();
-        if (!ep.isValid()) continue;
-        if ((b.armyCenterValid && ep.getDistance(b.armyCenter) <= 18.0 * 32.0) ||
-            (b.selfBase.isValid() && ep.getDistance(baseCenter(b.selfBase)) <= 20.0 * 32.0))
+        const auto depot = closestDepot(b, pos);
+        if ((escort.isValid() && escort.getDistance(pos) <= 18 * 32) ||
+            (depot.isValid() && depot.getDistance(pos) <= 20 * 32)) hidden.push_back(pos);
+      }
+      if (u->isFlying() && !type.isBuilding() && !u->isInvincible() && (!u->isCloaked() || u->isDetected()))
+        targets.push_back(u);
+      if (!u->isCompleted()) continue;
+      const auto weapon = type.airWeapon();
+      int range = weapon == BWAPI::WeaponTypes::None ? 0 : enemy->weaponMaxRange(weapon);
+      if (type == Terran_Bunker) range = 6 * 32;
+      if (type == Protoss_Carrier) range = 8 * 32;
+      if (type == Zerg_Scourge) range = 3 * 32;
+      if (range > 0)
+        threats.push_back({pos, range + type.width() / 2 + 32, !u->isFlying() || type == Zerg_Scourge, type.isDetector()});
+    }
+  }
+
+  for (auto u : aircraft)
+  {
+    const bool observer = u->getType() == Protoss_Observer;
+    const auto pos = u->getPosition();
+    auto& flight = flights_[u->getID()];
+    flight.seen = frame;
+    const int health = u->getHitPoints() + u->getShields();
+    bool hit = u->isUnderAttack() || u->isUnderStorm() || health < flight.health;
+    flight.health = health;
+    const bool fragile = observer || u->getShields() < 20;
+    for (const auto& t : threats)
+      if ((observer ? t.detector : (t.avoid || fragile)) && pos.getDistance(t.pos) <= t.reach)
+        hit = true;
+
+    // Per-ship evasion every four frames. Keep healthy wingmen on their target.
+    if (hit) flight.evadeUntil = frame + (fragile ? 48 : 16);
+    if (hit || flight.evadePending)
+    {
+      flight.evadePending = frame < flight.evadeUntil;
+      if (frame - flight.lastTurn >= 12)
+      {
+        const auto escape = breakAway(pos, closestDepot(b, pos), threats);
+        if (flight.evadePending && escape.isValid() && rt.allowAction(ApmPriority::Critical) && u->move(escape))
         {
-          cloakTarget = ep;
-          break;
+          rt.commitAction();
+          flight.lastTurn = frame;
+          flight.evadePending = false;
         }
       }
-      if (cloakTarget.isValid()) break;
+      continue;
     }
+    if (frame < flight.evadeUntil) continue;
+    if (observer) { observers.push_back(u); continue; }
+    if (frame % 12 || u->isStartingAttack() || u->isAttackFrame()) continue;
 
-    const BWAPI::Position desired = cloakTarget.isValid() ? cloakTarget
-                                  : (b.armyCenterValid ? b.armyCenter : BWAPI::Positions::None);
-    if (desired.isValid())
+    auto crossesAA = [&](BWAPI::Position goal) {
+      for (const auto& t : threats)
+        if (t.avoid && (goal.getDistance(t.pos) <= t.reach ||
+            pointNearSegment(t.pos.x, t.pos.y, pos.x, pos.y, goal.x, goal.y, t.reach))) return true;
+      return false;
+    };
+    BWAPI::Unit intercept = nullptr;
+    double best = 1e18;
+    for (auto target : targets)
     {
-      for (auto& u : self->getUnits())
-      {
-        if (!u || !u->exists() || !u->isCompleted() || u->getType() != BWAPI::UnitTypes::Protoss_Observer) continue;
-        if (u->getDistance(desired) > 3 * 32 &&
-            rt.allowAction(ApmPriority::Standard) && u->move(desired))
-          rt.commitAction();
-      }
+      const auto tp = target->getPosition();
+      const auto depot = closestDepot(b, tp);
+      const auto tt = target->getType();
+      const bool raid = tt != Zerg_Overlord && tt != Protoss_Observer &&
+                        depot.isValid() && depot.getDistance(tp) <= 22 * 32;
+      const double d = pos.getDistance(tp);
+      if (!raid && d > 10 * 32 && (!escort.isValid() || tp.getDistance(escort) > 12 * 32)) continue;
+      // Fire at an approaching Scourge from range, never fly into it.
+      const bool inRange = u->isInWeaponRange(target);
+      if (!inRange && crossesAA(tp)) continue;
+      // A transport already over a mineral line outranks a fighter on the edge
+      // of the perimeter. Nearby Scourge take precedence over either.
+      const bool transport = tt == Terran_Dropship || tt == Protoss_Shuttle;
+      double score = d;
+      if (raid) score += depot.getDistance(tp) - 10000 - (transport ? 256 : 0);
+      if (tt == Zerg_Scourge && inRange) score -= 12000;
+      if (tt == Zerg_Overlord || tt == Protoss_Observer) score += 600;
+      if (score < best) { best = score; intercept = target; }
     }
+    if (intercept)
+    {
+      if (u->getOrderTarget() != intercept && rt.allowAction(ApmPriority::Standard) && u->attack(intercept))
+        rt.commitAction();
+    }
+    else
+    {
+      const auto home = closestDepot(b, pos);
+      if (escort.isValid() && !crossesAA(escort)) flyTo(rt, u, escort, ApmPriority::Micro);
+      else if (home.isValid() && !crossesAA(home)) flyTo(rt, u, home, ApmPriority::Micro);
+      else if ((u->isMoving() || u->getOrder() == BWAPI::Orders::AttackUnit) &&
+               rt.allowAction(ApmPriority::Micro) && u->stop()) rt.commitAction();
+    }
+  }
+  if (frame % 24) return;
+  for (auto it = flights_.begin(); it != flights_.end(); )
+    if (it->second.seen != frame) it = flights_.erase(it); else ++it;
+  if (observers.empty()) return;
+
+  // Allocate one nearest detector per sector. Keep coverage even after a
+  // cloaked contact becomes detected; send spare Observers to the flanks.
+  std::vector<BWAPI::Position> covered;
+  auto post = [&](BWAPI::Position goal, bool urgent) {
+    if (observers.empty() || !goal.isValid()) return;
+    for (auto p : covered)
+      if (p.getDistance(goal) < (urgent ? 8 : 13) * 32) return;
+    for (const auto& t : threats)
+      if (t.detector && goal.getDistance(t.pos) <= t.reach) return;
+    const auto next = std::min_element(observers.begin(), observers.end(), [&](BWAPI::Unit a, BWAPI::Unit c) {
+      return a->getDistance(goal) < c->getDistance(goal);
+    });
+    flyTo(rt, *next, goal, ApmPriority::Standard);
+    covered.push_back(goal);
+    observers.erase(next);
+  };
+  for (const auto& p : hidden)
+  {
+    post(p, true);
+    if (!covered.empty()) break;
+  }
+  post(escort, false);
+  for (const auto& p : hidden) post(p, true);
+  if (observers.empty()) return;
+
+  const auto enemy = b.enemyBase.isValid() ? baseCenter(b.enemyBase) :
+      BWAPI::Position(BWAPI::Broodwar->mapWidth() * 16, BWAPI::Broodwar->mapHeight() * 16);
+  const auto anchor = closestDepot(b, enemy);
+  if (!anchor.isValid()) return;
+  const double bearing = std::atan2(double(enemy.y - anchor.y), double(enemy.x - anchor.x));
+  // Sweep both approach lanes in depth instead of swapping sides every cycle.
+  const int radius = ((frame / (20 * 24)) % 2 ? 24 : 18) * 32;
+  for (double offset : {0.65, -0.65, 0.0, 1.4, -1.4, 2.2, -2.2, 3.14})
+  {
+    auto p = anchor + BWAPI::Position(int(radius * std::cos(bearing + offset)), int(radius * std::sin(bearing + offset)));
+    p.makeValid();
+    if (p.getDistance(anchor) >= 12 * 32) post(p, false);
+    if (observers.empty()) break;
   }
 }
 }  // namespace scai
