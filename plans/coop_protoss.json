@@ -3,7 +3,7 @@
   "meta": {
     "name": "coop_protoss",
     "title": "GPT Thuban v1.0 · 右枢｜龙骑金甲，对虫双星门海盗船",
-    "description": "三兵营接锻炉，一攻开研后补第四兵营。先下机械台、星门和阿顿圣殿，二矿前两门光子炮开工后再补第五兵营。分矿就近采气设防，富矿补至十门炮。缺气时多出狂热者，遇飞龙增派海盗船守矿，运输机搭载金甲随军空投，后期仲裁者负责冰冻和召回。",
+    "description": "三兵营接锻炉，一攻开研后补第四兵营。机械台、对虫星门、阿顿圣殿和二矿首轮炮台后补第五兵营。富矿按负荷扩至 12–20 兵营，分矿优先保底设防。对虫配双金甲、后排闪电兵和海盗船。分队支援盟友，后期仲裁者冰冻召回，绕路严重且敌方防空薄弱时转航母。",
     "version": 1,
     "race": "Protoss",
     "evalEveryFrames": 12
@@ -13,7 +13,7 @@
     "expansion": 50,
     "tech": 60,
     "army": 60,
-    "aggression": 40,
+    "aggression": 60,
     "defense": 55,
     "support": 85
   },
@@ -32,14 +32,6 @@
         "then": [
           { "type": "setMode", "mode": "defend" },
           { "type": "order", "kind": "defend", "target": "selfBase" }
-        ]
-      },
-      {
-        "type": "if",
-        "cond": { "type": "baseUnderAttack", "who": "ally", "withinSeconds": 6 },
-        "then": [
-          { "type": "setMode", "mode": "assist" },
-          { "type": "order", "kind": "defend", "target": "allyBase", "minArmySupply": { "weight": "support", "min": 12, "max": 0 } }
         ]
       },
       {
@@ -79,20 +71,20 @@
         "cond": {
           "type": "all",
           "conds": [
-            { "type": "gameSecondsAtLeast", "value": 300 },
+            { "type": "gameSecondsAtLeast", "value": 240 },
             {
               "type": "any",
               "conds": [
                 { "type": "operationalBasesAtLeast", "count": 2, "minWorkers": 10 },
-                { "type": "gameSecondsAtLeast", "value": 480 }
+                { "type": "gameSecondsAtLeast", "value": 420 }
               ]
             },
-            { "type": "armySupplyAtLeast", "value": { "weight": "aggression", "min": 44, "max": 24 } }
+            { "type": "armySupplyAtLeast", "value": { "weight": "aggression", "min": 40, "max": 20 } }
           ]
         },
         "then": [
           { "type": "setMode", "mode": "attack" },
-          { "type": "order", "kind": "attack", "target": "enemyBase", "minArmySupply": { "weight": "aggression", "min": 44, "max": 24 } }
+          { "type": "order", "kind": "attack", "target": "enemyBase", "minArmySupply": { "weight": "aggression", "min": 40, "max": 20 } }
         ]
       },
       {
@@ -112,6 +104,8 @@
       { "type": "ensureSupply", "buffer": 5, "when": { "type": "supplyUsedAtLeast", "value": 20 } },
       { "type": "ensureSupply", "buffer": 10, "when": { "type": "ownCountAtLeast", "unit": "Protoss_Gateway", "value": 4, "includePending": false } },
       { "type": "ensureSupply", "buffer": 10, "when": { "type": "supplyUsedAtLeast", "value": 60 } },
+      { "type": "ensureSupply", "buffer": 20, "when": { "type": "ownCountAtLeast", "unit": "Protoss_Gateway", "value": 8 } },
+      { "type": "ensureSupply", "buffer": 30, "when": { "type": "ownCountAtLeast", "unit": "Protoss_Gateway", "value": 12 } },
       { "type": "trainWorker", "target": 8 },
       {
         "type": "buildBuilding", "building": "Protoss_Pylon", "count": 1,
@@ -391,6 +385,18 @@
           { "type": "trainUnit", "unit": "Protoss_Reaver", "count": 1, "when": { "type": "gasAtLeast", "value": 100 } },
           {
             "type": "if",
+            "cond": { "type": "all", "conds": [
+              { "type": "enemyRaceIs", "race": "Zerg" },
+              { "type": "ownCountAtLeast", "unit": "Protoss_Reaver", "value": 1 }
+            ] },
+            "then": [
+              { "type": "trainUnit", "unit": "Protoss_Shuttle", "count": 2, "when": { "type": "mineralsAtLeast", "value": 350 } },
+              { "type": "trainUnit", "unit": "Protoss_Reaver", "count": 2, "when": { "type": "gasAtLeast", "value": 100 } },
+              { "type": "trainUnit", "unit": "Protoss_Shuttle", "count": 3, "when": { "type": "mineralsAtLeast", "value": 1200 } }
+            ]
+          },
+          {
+            "type": "if",
             "cond": { "type": "ownCountAtLeast", "unit": "Protoss_Reaver", "value": 1 },
             "then": [
               { "type": "research", "tech": "Gravitic_Drive" },
@@ -439,6 +445,18 @@
           { "type": "trainUnit", "unit": "Protoss_High_Templar", "count": 1, "when": { "type": "gasAtLeast", "value": 150 } },
           { "type": "research", "tech": "Psionic_Storm" },
           {
+            "type": "if",
+            "cond": { "type": "all", "conds": [
+              { "type": "enemyRaceIs", "race": "Zerg" },
+              { "type": "hasTech", "tech": "Psionic_Storm" }
+            ] },
+            "then": [
+              { "type": "research", "tech": "Khaydarin_Amulet", "when": { "type": "ownCountAtLeast", "unit": "Protoss_High_Templar", "value": 2 } },
+              { "type": "trainUnit", "unit": "Protoss_High_Templar", "count": 6, "when": { "type": "gasAtLeast", "value": 150 } },
+              { "type": "trainUnit", "unit": "Protoss_High_Templar", "count": 8, "when": { "type": "gasAtLeast", "value": 500 } }
+            ]
+          },
+          {
             "type": "trainUnit", "unit": "Protoss_High_Templar", "count": { "weight": "tech", "min": 2, "max": 5 },
             "when": {
               "type": "all",
@@ -448,6 +466,15 @@
               ]
             }
           }
+        ]
+      },
+      {
+        "type": "if",
+        "cond": { "type": "ownCountAtLeast", "unit": "Protoss_Carrier", "value": 1 },
+        "then": [
+          { "type": "research", "tech": "Carrier_Capacity" },
+          { "type": "research", "tech": "Protoss_Air_Weapons" },
+          { "type": "research", "tech": "Protoss_Air_Armor" }
         ]
       },
       { "type": "research", "tech": "Protoss_Ground_Weapons" },

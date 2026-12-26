@@ -138,6 +138,10 @@ public:
     {
       if (!u || !u->exists() || u->getType() != type || !mobile(u) || busy(u) || u->isHallucination() ||
           u->getOrder() == BWAPI::Orders::CastPsionicStorm || u->getOrder() == BWAPI::Orders::EnterTransport) continue;
+      // Newly warped Templars have 50 energy. Save them and healthy casters
+      // for Storm. A badly wounded Templar may still be rescued by a merge.
+      if (rt.thuban_.active && product == BWAPI::UnitTypes::Protoss_Archon &&
+          u->getEnergy() >= 50 && u->getHitPoints() + u->getShields() > 30) continue;
       const auto lock = rt.disengageUntil_.find(u->getID());
       if (lock != rt.disengageUntil_.end() && frame < lock->second) continue;
       for (auto v : ready)

@@ -47,7 +47,8 @@ inline bool clearFlight(Position from, Position to, const std::vector<Hazard>& a
 
 // Approach from the friendly side. Avoid dropping on cliffs, occupied
 // tiles or a different bank from the target, where the Scarab cannot hit.
-inline Position landing(Runtime& rt, Unit shuttle, Position escort, Unit target, const std::vector<Hazard>& aa)
+inline Position landing(Runtime& rt, Unit shuttle, Position escort, Unit target, const std::vector<Hazard>& aa,
+                        Position reserved = BWAPI::Positions::None)
 {
   const Position from = shuttle->getPosition();
   const Position centre = target ? target->getPosition() : escort;
@@ -64,7 +65,7 @@ inline Position landing(Runtime& rt, Unit shuttle, Position escort, Unit target,
       const BWAPI::TilePosition tile(point);
       const auto p = placement::tileToCenter(tile, 1, 1);
       const double score = p.getDistance(escort) + 0.45 * p.getDistance(from) + (7 - radius) * 24;
-      if (score >= bestScore || p.getDistance(escort) > 8 * 32 ||
+      if (score >= bestScore || p.getDistance(escort) > 8 * 32 || (reserved.isValid() && p.getDistance(reserved) < 64) ||
           !placement::isTileFullyWalkable(tile.x, tile.y, mw, mh) || !clearFlight(from, p, aa) ||
           (target && !rt.groundRoute_.direct(p, centre))) continue;
       bool occupied = false;
@@ -75,54 +76,13 @@ inline Position landing(Runtime& rt, Unit shuttle, Position escort, Unit target,
   return best;
 }
 
-inline void tick(Runtime& rt, int rescueShuttleId)
+inline void command(Runtime& rt, Runtime::DropTeam& team, Unit reaver, Unit shuttle, Position escort,
+                    const std::vector<Unit>& ground, const std::vector<Hazard>& aa, Position& reserved)
 {
   const int frame = BWAPI::Broodwar->getFrameCount();
-  if (frame < rt.dropNextFrame_) return;
-  rt.dropNextFrame_ = frame + 8;
-  Unit reaver = nullptr, shuttle = nullptr;
-  for (Unit u : BWAPI::Broodwar->self()->getUnits())
-  {
-    if (!u || !u->exists() || !u->isCompleted()) continue;
-    if (u->getType() == Protoss_Reaver && (!reaver || u->getID() == rt.dropReaverId_)) reaver = u;
-    if (u->getType() == Protoss_Shuttle && u->getID() != rescueShuttleId &&
-        u->getLoadedUnits().empty() && (!shuttle || u->getID() == rt.dropShuttleId_)) shuttle = u;
-  }
-  if (!reaver)
-  {
-    rt.dropReaverId_ = rt.dropShuttleId_ = -1;
-    rt.dropReadyFrame_ = 0;
-    return;
-  }
-  if (reaver->isLoaded()) shuttle = reaver->getTransport();
-  if (shuttle && shuttle->getID() == rescueShuttleId) return;
-  rt.dropReaverId_ = reaver->getID();
-  rt.dropShuttleId_ = shuttle ? shuttle->getID() : -1;
+  if (frame < team.nextFrame) return;
   const bool loaded = reaver->isLoaded();
   const bool armed = reaver->getScarabCount() > 0;
-  const Position escort = escortPoint(rt);
-  if (!escort.isValid()) return;
-
-  std::vector<Unit> ground;
-  std::vector<Hazard> aa;
-  for (auto enemy : BWAPI::Broodwar->enemies())
-  {
-    if (!enemy || enemy->isDefeated()) continue;
-    for (Unit e : enemy->getUnits())
-    {
-      if (!e || !e->exists() || !e->getPosition().isValid() || e->isStasised()) continue;
-      const auto type = e->getType();
-      if (!e->isFlying() && !e->isInvincible() && e->isDetected() && e->getDistance(escort) <= 14 * 32)
-        ground.push_back(e);
-      if (!e->isCompleted()) continue;
-      const auto weapon = type.airWeapon();
-      int range = weapon == BWAPI::WeaponTypes::None ? 0 : enemy->weaponMaxRange(weapon);
-      if (type == Terran_Bunker) range = 6 * 32;
-      if (type == Protoss_Carrier) range = 8 * 32;
-      if (type == Zerg_Scourge) range = 4 * 32;
-      if (range > 0) aa.push_back({e->getPosition(), range + type.width() / 2 + 32});
-    }
-  }
   Unit target = nullptr;
   int best = -1;
   for (Unit e : ground)
@@ -158,18 +118,19 @@ inline void tick(Runtime& rt, int rescueShuttleId)
   if (!danger && loaded && frame - shuttle->getLastCommandFrame() < 36 &&
       (shuttle->getOrder() == BWAPI::Orders::MoveUnload || shuttle->getOrder() == BWAPI::Orders::Unload)) return;
   Position goal = loaded ? escort : reaver->getPosition();
-  if (!danger && loaded && frame >= rt.dropReadyFrame_ && (!armed || (target && !retreat)))
+  if (!danger && loaded && frame >= team.readyFrame && (!armed || (target && !retreat)))
   {
-    const Position pad = landing(rt, shuttle, escort, armed ? target : nullptr, aa);
+    const Position pad = landing(rt, shuttle, escort, armed ? target : nullptr, aa, reserved);
     if (pad.isValid())
     {
       goal = pad;
+      reserved = pad;
       if (from.getDistance(pad) <= 2 * 32)
       {
         if (rt.allowAction(ApmPriority::Standard) && shuttle->unloadAll(pad))
         {
           rt.commitAction();
-          rt.dropNextFrame_ = frame + 12;
+          team.nextFrame = frame + 12;
           rt.recordEvent("cmd: Reaver drop at (" + std::to_string(pad.x / 32) + "," + std::to_string(pad.y / 32) + ")");
         }
         return;
@@ -182,8 +143,8 @@ inline void tick(Runtime& rt, int rescueShuttleId)
     if (shuttle->getOrderTarget() != reaver && rt.allowAction(ApmPriority::Critical) && shuttle->load(reaver))
     {
       rt.commitAction();
-      rt.dropReadyFrame_ = frame + (exposed ? 36 : 12);
-      rt.dropNextFrame_ = frame + 12;
+      team.readyFrame = frame + (exposed ? 36 : 12);
+      team.nextFrame = frame + 12;
       rt.recordEvent("cmd: Shuttle pickup Reaver");
     }
     return;
@@ -214,6 +175,73 @@ inline void tick(Runtime& rt, int rescueShuttleId)
   const auto last = shuttle->getOrderTargetPosition();
   if (from.getDistance(goal) < 32 || (shuttle->isMoving() && last.isValid() && last.getDistance(goal) < 48)) return;
   if (rt.allowAction(danger ? ApmPriority::Critical : ApmPriority::Standard) && shuttle->move(goal)) rt.commitAction();
+}
+
+inline void tick(Runtime& rt, int rescueShuttleId)
+{
+  const int frame = BWAPI::Broodwar->getFrameCount();
+  if (frame < rt.thuban_.nextDropCheck) return;
+  rt.thuban_.nextDropCheck = frame + 8;
+  std::vector<Unit> reavers, empty;
+  for (Unit u : BWAPI::Broodwar->self()->getUnits())
+  {
+    if (!u || !u->exists() || !u->isCompleted()) continue;
+    if (u->getType() == Protoss_Reaver) reavers.push_back(u);
+    if (u->getType() == Protoss_Shuttle && u->getID() != rescueShuttleId &&
+        u->getLoadedUnits().empty()) empty.push_back(u);
+  }
+  for (auto& team : rt.drops_)
+    if (std::none_of(reavers.begin(), reavers.end(), [&](Unit u){ return u->getID() == team.reaver; }))
+      team = {};
+  if (reavers.empty()) return;
+  const Position escort = escortPoint(rt);
+  if (!escort.isValid()) return;
+  std::vector<Unit> ground;
+  std::vector<Hazard> aa;
+  for (auto enemy : BWAPI::Broodwar->enemies())
+  {
+    if (!enemy || enemy->isDefeated()) continue;
+    for (Unit e : enemy->getUnits())
+    {
+      if (!e || !e->exists() || !e->getPosition().isValid() || e->isStasised()) continue;
+      const auto type = e->getType();
+      if (!e->isFlying() && !e->isInvincible() && e->isDetected() && e->getDistance(escort) <= 14 * 32)
+        ground.push_back(e);
+      if (!e->isCompleted()) continue;
+      const auto weapon = type.airWeapon();
+      int range = weapon == BWAPI::WeaponTypes::None ? 0 : enemy->weaponMaxRange(weapon);
+      if (type == Terran_Bunker) range = 6 * 32;
+      if (type == Protoss_Carrier) range = 8 * 32;
+      if (type == Zerg_Scourge) range = 4 * 32;
+      if (range > 0) aa.push_back({e->getPosition(), range + type.width() / 2 + 32});
+    }
+  }
+
+  // Preserve both assignments before allocating replacements. A lost Shuttle
+  // leaves its Reaver fighting on foot instead of stealing its partner's ride.
+  Position reserved = BWAPI::Positions::None;
+  std::set<int> used;
+  for (int i = 0; i < 2; ++i)
+  {
+    auto& team = rt.drops_[i];
+    const auto& other = rt.drops_[1-i];
+    Unit reaver = nullptr;
+    for (Unit u : reavers)
+      if (u->getID() != other.reaver && (team.reaver < 0 || team.reaver == u->getID())) { reaver = u; break; }
+    if (!reaver) continue;
+    team.reaver = reaver->getID();
+    Unit shuttle = reaver->getTransport();
+    if (!shuttle)
+      for (Unit u : empty)
+      {
+        if (u->getID() == other.shuttle || used.count(u->getID())) continue;
+        if (!shuttle || u->getDistance(reaver) < shuttle->getDistance(reaver)) shuttle = u;
+        if (team.shuttle == u->getID()) { shuttle = u; break; }
+      }
+    if (shuttle && (shuttle->getID() == rescueShuttleId || !used.insert(shuttle->getID()).second)) continue;
+    team.shuttle = shuttle ? shuttle->getID() : -1;
+    command(rt, team, reaver, shuttle, escort, ground, aa, reserved);
+  }
 }
 } // namespace protossDrop
 } // namespace scai

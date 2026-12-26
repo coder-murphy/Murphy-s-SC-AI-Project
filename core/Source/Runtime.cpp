@@ -661,8 +661,9 @@ void Runtime::resetRuntime()
   forwardAnchorFrame_ = -100000;
   forwardScvId_ = -1;
   rescueProbeId_ = -1;
-  dropShuttleId_ = dropReaverId_ = -1;
-  dropNextFrame_ = dropReadyFrame_ = arbiterGasReserve_ = 0;
+  drops_[0] = drops_[1] = {};
+  thuban_ = {};
+  arbiterGasReserve_ = 0;
   stormPos_ = BWAPI::Positions::None;
   stormFrame_ = -10000;
   priorityProduction_ = BWAPI::UnitTypes::None;
@@ -4428,16 +4429,18 @@ void Runtime::tickPlan()
 
   const bool thuban = plan_.get("meta").get("name").asString() == "coop_protoss" &&
                       BWAPI::Broodwar->self() && BWAPI::Broodwar->self()->getRace() == BWAPI::Races::Protoss;
+  thuban_.active = thuban;
+  if (thuban) thuban_.support = profile_.get("support");
   const auto previous = bb_.order;
   runDecision(plan_.get("decision"), "d");
   // The launch threshold must not recall a wave after its first casualty.
-  // Explicit orders, emergencies and support requests still take precedence.
+  // Home emergencies and explicit player orders still take precedence.
   if (thuban && previous.kind == "attack" && bb_.mode == "develop" && bb_.playerOrder == "none" &&
-      bb_.frame >= bb_.homeAlertUntil && !strikeSquadIds_.empty() && bb_.armySupply >= 24)
+      bb_.frame >= bb_.homeAlertUntil && !strikeSquadIds_.empty() && bb_.armySupply >= 20)
   {
     bb_.mode = "attack";
     bb_.order = previous;
-    bb_.order.minArmySupply = 24;
+    bb_.order.minArmySupply = 20;
   }
   evalProd(plan_.get("production"), "p", ds);
   priorityProduction_ = BWAPI::UnitTypes::None;
@@ -4446,6 +4449,7 @@ void Runtime::tickPlan()
   {
     protossProduction::schedule(*this, ds);
     if (priorityProduction_ == BWAPI::UnitTypes::None) protossArbiter::schedule(*this, ds);
+    protossProduction::scale(*this, ds);
     protossDefense::schedule(*this, ds);
     protossProduction::balanceGround(*this, ds);
   }

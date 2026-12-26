@@ -1,6 +1,7 @@
 #pragma once
 
 #include "PlacementUtil.h"
+#include "ProtossDefense.h"
 
 namespace scai
 {
@@ -114,6 +115,7 @@ inline Force takeGuard(Runtime& rt, Force& field, Position goal, double quota)
       Unit u = *it;
       if (!lineUnit(u)) continue;
       const double cost = u->getDistance(goal) + (rt.strikeSquadIds_.count(u->getID()) ? 8 * 32 : 0)
+                          + (rt.thuban_.relief.count(u->getID()) ? 10000 : 0)
                           - (guards.empty() && u->getType() == Protoss_Dragoon ? 6 * 32 : 0);
       if (cost < score) { best = it; score = cost; }
     }
@@ -209,15 +211,81 @@ inline double stationGuards(Runtime& rt, Force& field, Position guard)
   const auto& b = rt.bb();
   const auto main = placement::baseCenter(b.selfBase);
   const bool expanded = b.ownDepotPos.size() >= 2;
-  const double quota = expanded ? std::min(16.0, std::max(8.0, b.armySupply * 0.25)) : 4.0;
-  auto rear = takeGuard(rt, field, main, expanded ? 4.0 : quota);
-  auto front = expanded ? takeGuard(rt, field, guard, quota - 4.0) : Force{};
+  double quota = expanded ? std::min(16.0, std::max(8.0, b.armySupply * 0.25)) : 4.0;
+  if (expanded && b.threatLevel < 3 && b.frame >= b.homeAlertUntil && b.seconds - b.lastDamagedSelf > 20)
+  {
+    const auto second = protossDefense::natural(rt);
+    if (second.isValid())
+    {
+      const protossDefense::Battery line(rt, second);
+      if (line.finishedCannons >= 5 && line.unpowered.empty())
+        quota = b.recentMutalisks || !b.countDone(Protoss_Observer) ? 8 : (line.finishedCannons >= 6 ? 4 : 6);
+    }
+  }
+  const double rearQuota = expanded && quota <= 6 ? 2 : 4;
+  auto rear = takeGuard(rt, field, main, rearQuota);
+  auto front = expanded ? takeGuard(rt, field, guard, quota - rearQuota) : Force{};
   rally(rt, rear, main, false);
   rally(rt, front, guard, false);
   double held = 0;
   for (const auto* group : {&rear, &front})
     for (Unit u : *group) held += u->getType().supplyRequired() * 0.5;
   return held;
+}
+
+// Automatic relief is a local assignment, not a change of the main objective.
+// Keep the same volunteers while the alarm lasts and replace casualties from
+// the reserve before peeling anyone off the advancing column.
+inline double sendRelief(Runtime& rt, Force& field)
+{
+  const auto& b = rt.bb();
+  auto& prior = rt.thuban_.relief;
+  if (!rt.thuban_.active || !b.allyExists || b.playerOrder != "none" || b.threatLevel >= 3 ||
+      b.frame < b.homeAlertUntil || b.seconds - b.lastDamagedAlly > 16 || !b.lastDamagedAllyPosValid ||
+      !b.lastDamagedAllyPos.isValid())
+  {
+    prior.clear();
+    return 0;
+  }
+  const auto goal = b.lastDamagedAllyPos;
+  double pressure = 0, available = 0;
+  for (auto e : BWAPI::Broodwar->enemies())
+    if (e && !e->isDefeated())
+      for (auto u : e->getUnits())
+        if (u && u->exists() && u->getDistance(goal) <= 14 * 32 && groundThreat(u))
+          pressure += std::max(1.0, u->getType().supplyRequired() * 0.5);
+  Force ranked;
+  for (Unit u : field)
+  {
+    if (!lineUnit(u)) continue;
+    available += u->getType().supplyRequired() * 0.5;
+    if (rt.strikeSquadIds_.count(u->getID()) && (u->isAttacking() || u->isUnderAttack())) continue;
+    ranked.push_back(u);
+  }
+  const double keep = b.mode == "attack" ? 14.0 : 4.0;
+  const double quota = std::min(available - keep, std::min(6 + rt.thuban_.support * 0.2, 8 + pressure));
+  auto cost = [&](Unit u) {
+    return u->getDistance(goal) - (prior.count(u->getID()) ? 30000 : 0)
+           + (rt.strikeSquadIds_.count(u->getID()) ? 16 * 32 : 0)
+           - (u->getType() == Protoss_Dragoon ? 4 * 32 : 0);
+  };
+  std::sort(ranked.begin(), ranked.end(), [&](Unit a, Unit c) { return cost(a) < cost(c); });
+  const bool fresh = prior.empty();
+  prior.clear();
+  Force rescue;
+  double sent = 0;
+  for (Unit u : ranked)
+  {
+    const double size = u->getType().supplyRequired() * 0.5;
+    if (sent + size > quota) continue;
+    prior.insert(u->getID());
+    rescue.push_back(u);
+    sent += size;
+  }
+  field.erase(std::remove_if(field.begin(), field.end(), [&](Unit u) { return prior.count(u->getID()); }), field.end());
+  if (fresh && sent) rt.recordEvent("squad: ally relief " + std::to_string(int(sent)) + " supply");
+  rally(rt, rescue, goal, true);
+  return sent;
 }
 
 // Test actual lines of retreat. Do not aim through a cliff or at the center of a cannon.

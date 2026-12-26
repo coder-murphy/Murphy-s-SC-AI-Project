@@ -26,6 +26,8 @@ void ProtossStrategy::reset()
 
 int ProtossStrategy::maxConcurrentSupplyProviders(const Runtime& rt) const
 {
+  if (rt.bb().countDone(BWAPI::UnitTypes::Protoss_Gateway) >= 12) return 4;
+  if (rt.bb().countDone(BWAPI::UnitTypes::Protoss_Gateway) >= 8) return 3;
   return (rt.bb().supplyTotal >= 60.0 || rt.bb().countDone(BWAPI::UnitTypes::Protoss_Gateway) >= 4) ? 2 : 1;
 }
 
@@ -537,7 +539,8 @@ void ProtossStrategy::maintainBase(Runtime& rt)
   BWAPI::Unit shuttle = nullptr;
   for (auto u : self->getUnits())
     if (u && u->exists() && u->isCompleted() && u->getType() == BWAPI::UnitTypes::Protoss_Shuttle &&
-        u->getID() != rt.dropShuttleId_ && u->isIdle() && u->getLoadedUnits().empty()) { shuttle = u; break; }
+        u->getID() != rt.drops_[0].shuttle && u->getID() != rt.drops_[1].shuttle &&
+        u->isIdle() && u->getLoadedUnits().empty()) { shuttle = u; break; }
   if (!shuttle) { probeWatch_.clear(); return; }
 
   std::map<int, ProbeWatch> previous;
@@ -570,6 +573,69 @@ void ProtossStrategy::maintainBase(Runtime& rt)
   }
 }
 
+namespace
+{
+// Follow an actual ground fighter, including when the column bends through
+// a bridge. Do not use the army centroid, which may be on the opposite bank.
+void followLine(Runtime& rt, BWAPI::Unit caster, int frame)
+{
+  using namespace BWAPI;
+  using namespace BWAPI::UnitTypes;
+  const auto& b = rt.bb();
+  if (frame % 12 || caster->getOrder() == Orders::CastPsionicStorm ||
+      frame - caster->getLastCommandFrame() < 12) return;
+  const auto lock = rt.disengageUntil_.find(caster->getID());
+  if (lock != rt.disengageUntil_.end() && lock->second > frame) return;
+  Unit lead = nullptr;
+  double best = 1e9;
+  for (auto u : b.combatUnits)
+  {
+    if (!u || !u->exists() || u->isLoaded() || u->isStasised() ||
+        (u->getType() != Protoss_Dragoon && u->getType() != Protoss_Zealot && u->getType() != Protoss_Archon)) continue;
+    double score = caster->getDistance(u) - (u->getType() == Protoss_Dragoon ? 5 * 32 : 0);
+    if (b.mode == "attack" && !rt.strikeSquadIds_.count(u->getID())) score += 10000;
+    if (u->isAttacking() || u->isUnderAttack()) score -= 8 * 32;
+    if (score < best) { best = score; lead = u; }
+  }
+  Position goal = rt.homeGuardPos_.isValid() ? rt.homeGuardPos_ : baseCenter(b.selfBase);
+  if (lead)
+  {
+    const auto anchor = lead->getPosition();
+    auto facing = b.enemyBase.isValid() ? baseCenter(b.enemyBase) : anchor + (anchor - goal);
+    if (lead->getOrderTargetPosition().isValid() && lead->getOrder() == Orders::AttackMove)
+      facing = lead->getOrderTargetPosition();
+    double nearest = 14 * 32;
+    for (auto p : b.visibleEnemyPos)
+      if (p.isValid() && p.getDistance(anchor) < nearest) { nearest = p.getDistance(anchor); facing = p; }
+    auto dir = facing - anchor;
+    if (dir.getLength() < 1) dir = anchor - goal;
+    const double length = std::max(1.0, dir.getLength());
+    const int depth = 4 + caster->getID() % 3, side = (caster->getID() % 5 - 2) * 24;
+    goal = anchor;
+    for (int d = depth; d >= 2; --d)
+    {
+      const Position p = anchor - Position(int((dir.x * d * 32 - dir.y * side) / length),
+                                           int((dir.y * d * 32 + dir.x * side) / length));
+      const TilePosition tile(p);
+      if (!p.isValid() || !placement::isTileFullyWalkable(tile.x, tile.y, Broodwar->mapWidth(), Broodwar->mapHeight()) ||
+          !rt.groundRoute_.direct(anchor, p)) continue;
+      bool blocked = false;
+      for (auto u : Broodwar->getUnitsOnTile(tile))
+        if (u && u->exists() && !u->isFlying() && (u->getType().isBuilding() || u->getType().isResourceContainer()))
+          blocked = true;
+      if (!blocked) { goal = p; break; }
+    }
+    if (goal == anchor && caster->getDistance(lead) <= 6 * 32) return;
+  }
+  if (!goal.isValid() || caster->getDistance(goal) < 48) return;
+  const auto old = caster->getOrder() == Orders::Move ? caster->getOrderTargetPosition() : Positions::None;
+  if (!rt.groundRoute_.direct(caster->getPosition(), goal))
+    goal = rt.groundRoute_.waypoint(caster->getPosition(), goal, {}, old, rt.groundRoute_.stalled(caster, frame));
+  if (old.isValid() && old.getDistance(goal) < 48 && caster->isMoving()) return;
+  if (rt.allowAction(ApmPriority::Standard) && caster->move(goal)) rt.commitAction();
+}
+} // namespace
+
 void ProtossStrategy::microSpecialUnits(Runtime& rt)
 {
   BWAPI::Player self = BWAPI::Broodwar->self();
@@ -580,6 +646,11 @@ void ProtossStrategy::microSpecialUnits(Runtime& rt)
   const int maxScarabs = self->getUpgradeLevel(BWAPI::UpgradeTypes::Reaver_Capacity) > 0 ? 10 : 5;
   merge_.tick(rt, frame);
   const bool hasStorm = self->hasResearched(BWAPI::TechTypes::Psionic_Storm);
+  // Recycling spent casters costs neither a Gateway nor gas. Do not wait
+  // for a third Nexus or for the ground training queue to become empty.
+  if (rt.thuban_.active && hasStorm && frame % 12 == 0 &&
+      b.countDone(Protoss_High_Templar) >= 2 && b.countAll(Protoss_Archon) < (b.enemyHasZerg ? 4 : 3))
+    merge_.start(rt, Protoss_Archon);
   BWAPI::Unitset aircraft;
   std::vector<BWAPI::Position> stormTargets, friends;
   if (hasStorm && frame - rt.stormFrame_ >= 20 && b.countDone(BWAPI::UnitTypes::Protoss_High_Templar))
@@ -626,21 +697,31 @@ void ProtossStrategy::microSpecialUnits(Runtime& rt)
         rt.commitAction();
       continue;
     }
-    if (stormTargets.size() >= 3 && t == BWAPI::UnitTypes::Protoss_High_Templar && !merge_.busy(u) &&
-        u->getEnergy() >= 75 && frame - rt.stormFrame_ >= 20 && u->getOrder() != BWAPI::Orders::CastPsionicStorm)
+    if (t != Protoss_High_Templar || merge_.busy(u) || u->isLoaded() || u->isStasised() ||
+        u->isMaelstrommed() || u->getOrder() == BWAPI::Orders::CastPsionicStorm) continue;
+    if (stormTargets.size() >= 3 && u->getEnergy() >= 75 && frame - rt.stormFrame_ >= 20)
     {
-      // Find an enemy cluster of >= 3 non-building units within cast range (9 tiles).
+      // Step forward only for a screened cast. A few friendly melee units
+      // should not veto a large clump, but still reject a mixed brawl.
       BWAPI::Position bestPos = BWAPI::Positions::None;
-      int bestHits = 0, bestScore = 2;
+      int bestHits = 0, bestScore = 4;
       for (auto ep : stormTargets)
       {
-        if (ep.getDistance(u->getPosition()) > 9 * 32 ||
+        const bool step = ep.getDistance(u->getPosition()) > 9 * 32;
+        if (ep.getDistance(u->getPosition()) > 12 * 32 ||
             (frame - rt.stormFrame_ < 72 && ep.getDistance(rt.stormPos_) < 3 * 32)) continue;
         int hits = 0, collateral = 0;
         for (auto other : stormTargets) if (other.getDistance(ep) <= 48) ++hits;
-        if (hits <= bestScore) continue;
+        if (hits < 3 || 2 * hits <= bestScore) continue;
         for (auto ally : friends) if (ally.getDistance(ep) <= 56) ++collateral;
-        const int score = hits - 2 * collateral;
+        if (collateral * 3 > hits) continue;
+        if (step && (u->isUnderAttack() || rt.strikePhase_ == StrikePhase::Retreat ||
+            !rt.groundRoute_.direct(u->getPosition(), ep) ||
+            std::none_of(b.combatUnits.begin(), b.combatUnits.end(), [&](BWAPI::Unit f) {
+              return f && f->exists() && !f->isFlying() && !f->isLoaded() &&
+                     f->getType().groundWeapon() != BWAPI::WeaponTypes::None && f->getDistance(ep) < 6 * 32;
+            }))) continue;
+        const int score = 2 * hits - 3 * collateral - (step ? 1 : 0);
         if (score > bestScore) { bestScore = score; bestHits = hits; bestPos = ep; }
       }
       if (bestPos.isValid() && rt.allowAction(ApmPriority::Critical) &&
@@ -649,10 +730,13 @@ void ProtossStrategy::microSpecialUnits(Runtime& rt)
         rt.commitAction();
         rt.stormFrame_ = frame;
         rt.stormPos_ = bestPos;
+        rt.disengageUntil_[u->getID()] = frame + 20;
         rt.recordEvent("cmd: Psionic_Storm at (" + std::to_string(bestPos.x / 32) + "," +
                        std::to_string(bestPos.y / 32) + ") hits=" + std::to_string(bestHits));
+        continue;
       }
     }
+    if (rt.thuban_.active) followLine(rt, u, frame);
   }
 
   microAir(rt, aircraft, frame);

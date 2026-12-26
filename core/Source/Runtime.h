@@ -320,8 +320,23 @@ public:
   int forwardAnchorFrame_;
   int forwardScvId_;
   int rescueProbeId_ = -1;  // Reserved for Shuttle pickup until unloaded.
-  int dropShuttleId_ = -1, dropReaverId_ = -1;
-  int dropNextFrame_ = 0, dropReadyFrame_ = 0;
+  struct DropTeam
+  {
+    int shuttle = -1, reaver = -1;
+    int readyFrame = 0, nextFrame = 0;
+  };
+  DropTeam drops_[2];
+  struct ThubanState
+  {
+    bool active = false, fleet = false;
+    int heavyAAUntil = 0;
+    int gateTarget = 0, pressureSince = -1;
+    int nextDropCheck = 0;
+    double support = 85;
+    std::set<int> relief;
+    bool fielded100 = false;
+    int rebuildSince = -1, lowSupply = 0;
+  } thuban_;
   int arbiterGasReserve_ = 0;
   BWAPI::Position stormPos_ = BWAPI::Positions::None;
   int stormFrame_ = -10000;

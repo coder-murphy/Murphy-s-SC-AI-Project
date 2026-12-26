@@ -224,16 +224,30 @@ inline void schedule(Runtime& rt, DemandSet& ds)
 
   // First cover bare expansions. Let the production tree run between
   // additional guns, especially when several bases are under construction.
-  const int target = freeMinerals >= 1000 ? 10 : (b.enemyAirSupplyPeak >= 2 || b.threatLevel >= 3 ? 6 : 5);
+  const bool reserveBuild = ds.filled[ChBuild] &&
+      (current.unit == Protoss_Gateway || current.unit == Protoss_Robotics_Facility ||
+       current.unit == Protoss_Stargate || current.unit == Protoss_Fleet_Beacon ||
+       current.unit == Protoss_Arbiter_Tribunal || current.unit == Protoss_Templar_Archives);
+  const bool spare = freeMinerals >= 1000 && b.countDone(Protoss_Gateway) >= 12;
   Demand best;
-  int bestCount = target;
-  offerDefense(rt, second, second, target, best, bestCount);
+  int bestCount = 10;
+  auto cover = [&](BWAPI::TilePosition base) {
+    const bool siege = b.homeAlertUntil > b.frame && b.homeAlertPos.isValid() &&
+                       b.homeAlertPos.getDistance(placement::baseCenter(base)) <= 16 * 32;
+    int target = (spare || (siege && freeMinerals >= 1000)) ? 10 :
+                 (b.enemyAirSupplyPeak >= 2 || siege ? 6 : 5);
+    // Keep the first pair and power repairs urgent. Additional batteries
+    // use gaps in production construction unless this mineral line is hit.
+    if (reserveBuild && !siege) target = 2;
+    offerDefense(rt, base, second, target, best, bestCount);
+  };
+  cover(second);
   for (auto u : BWAPI::Broodwar->self()->getUnits())
   {
     if (!u || !u->exists() || u->getType() != Protoss_Nexus) continue;
     const auto base = u->getTilePosition();
     if (!base.isValid() || base == second || placement::tileDist(base, b.selfBase) < 6) continue;
-    offerDefense(rt, base, second, target, best, bestCount);
+    cover(base);
   }
   if (best.kind == DemandKind::None) return;
   ds.slots[ChBuild] = best;

@@ -1673,11 +1673,14 @@ bool tryBuildStructure(Runtime& rt, const Demand& d)
     rt.blockBuildAttempt(d.label, BWAPI::TilePositions::None, BWAPI::Broodwar->getFrameCount(), cd);
     // A full power grid can stall production indefinitely even with spare supply.
     // Extend it one Pylon at a time, with a cap for genuinely unbuildable maps.
-    if (!protossDefense::isLocal(d) && type.requiresPsi() && rt.bb().supplyLeft < 32 && !rt.isBuildLabelCoolingDown("extendPsi"))
+    const bool richGateway = rt.thuban_.active && type == BWAPI::UnitTypes::Protoss_Gateway &&
+        rt.bb().countDone(type) >= 5 && self->minerals() - pendM >= 1500;
+    if (!protossDefense::isLocal(d) && type.requiresPsi() && (rt.bb().supplyLeft < 32 || richGateway) &&
+        !rt.isBuildLabelCoolingDown("extendPsi"))
     {
       const auto pylon = BWAPI::UnitTypes::Protoss_Pylon;
       const int completed = rt.countOwn(pylon, false);
-      if (completed < 25 && rt.countOwn(pylon, true) == completed)
+      if (completed < (richGateway ? 30 : 25) && rt.countOwn(pylon, true) == completed)
       {
         Demand power;
         power.kind = DemandKind::BuildStructure;
@@ -2425,6 +2428,7 @@ void issueArmyOrder(Runtime& rt, const Order& o)
   {
     BWAPI::Unit u = b.combatUnits[i];
     if (!u || !u->exists() || u->isLoaded()) continue;
+    if (rt.thuban_.active && u->getType() == BWAPI::UnitTypes::Protoss_High_Templar) continue;
     if (b.enemyHasZerg && u->getType() == BWAPI::UnitTypes::Terran_Wraith) continue;
     if (u->getType() == BWAPI::UnitTypes::Terran_Vulture &&
         rt.mapControlVultureIds_.find(u->getID()) != rt.mapControlVultureIds_.end())
@@ -2478,15 +2482,17 @@ void issueArmyOrder(Runtime& rt, const Order& o)
   {
     if ((kind == "defend" && o.target == "selfBase") || b.frame < b.homeAlertUntil)
     {
+      const double relief = protossGround::sendRelief(rt, army);
       rt.strikeSquadIds_.clear();
       rt.strikePhase_ = StrikePhase::Idle;
       rt.lastStrikeSupply_ = 0;
-      rt.lastReserveSupply_ = sumSupply(army);
+      rt.lastReserveSupply_ = sumSupply(army) + relief;
       protossGround::defend(rt, army, guardPos);
       return;
     }
     if (kind == "attack" || kind == "assist" || kind == "defend" || kind == "follow")
       stationed = protossGround::stationGuards(rt, army, guardPos);
+    stationed += protossGround::sendRelief(rt, army);
   }
 
   // Partition living completed combat units into forward strike squad vs home/expansion reserve.
