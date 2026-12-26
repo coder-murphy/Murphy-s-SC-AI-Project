@@ -1461,7 +1461,7 @@ bool tryTrain(Runtime& rt, const Demand& d, int reserveM, int reserveG)
 {
   BWAPI::Player self = BWAPI::Broodwar->self();
   if (!self) return false;
-  const BWAPI::UnitType type = d.unit;
+  BWAPI::UnitType type = d.unit;
   if (!type.isValid() || type == BWAPI::UnitTypes::Unknown || type == BWAPI::UnitTypes::None) return false;
 
   // Delegate race-specific unit production (Zerg Larva/morphs, Protoss Archon merges).
@@ -1476,9 +1476,23 @@ bool tryTrain(Runtime& rt, const Demand& d, int reserveM, int reserveG)
   const bool applyReserve = !(type.isWorker() && rt.bb().workers < 8);
   const int effMinerals = self->minerals() - pendM - (applyReserve ? reserveM : 0);
   const int effGas = self->gas() - pendG - (applyReserve ? reserveG : 0);
-  if (effMinerals < type.mineralPrice() || effGas < type.gasPrice()) return false;
+  const int freeSupply = self->supplyTotal() - self->supplyUsed();
+  // The train channel is shared by Gateways, Robotics Facilities and Stargates.
+  // Only the executor sees the final research/build escrow. Use spare minerals
+  // while gas accumulates, preserving room for the original order unless capped.
+  if (rt.thuban_.active && type.gasPrice() > 0 && effMinerals >= 400 &&
+      rt.bb().countDone(BWAPI::UnitTypes::Protoss_Gateway) >= 5)
+  {
+    const auto zealot = BWAPI::UnitTypes::Protoss_Zealot;
+    const bool waitingForGas = effGas < type.gasPrice() &&
+                               freeSupply >= type.supplyRequired() + zealot.supplyRequired();
+    const bool lastSlot = self->supplyTotal() >= 400 && freeSupply < type.supplyRequired() &&
+                          freeSupply >= zealot.supplyRequired();
+    if (waitingForGas || lastSlot) type = zealot;
+  }
+  if (effMinerals < type.mineralPrice() || (type == d.unit && effGas < type.gasPrice())) return false;
   if (type.isWorker() && BWAPI::Broodwar->getFrameCount() - rt.lastWorkerTrainFrame_ < 12) return false;
-  if (type.supplyRequired() > 0 && self->supplyUsed() + type.supplyRequired() > self->supplyTotal()) return false;
+  if (type.supplyRequired() > 0 && type.supplyRequired() > freeSupply) return false;
   if (!rt.prereqsMet(type)) return false;
 
   const BWAPI::UnitType producer = type.whatBuilds().first;
@@ -2422,13 +2436,18 @@ void issueArmyOrder(Runtime& rt, const Order& o)
 
   const int frame = BWAPI::Broodwar->getFrameCount();
   const bool protoss = self->getRace() == BWAPI::Races::Protoss;
+  double templarSupply = 0;
   std::vector<BWAPI::Unit> army;
   army.reserve(b.combatUnits.size());
   for (size_t i = 0; i < b.combatUnits.size(); ++i)
   {
     BWAPI::Unit u = b.combatUnits[i];
     if (!u || !u->exists() || u->isLoaded()) continue;
-    if (rt.thuban_.active && u->getType() == BWAPI::UnitTypes::Protoss_High_Templar) continue;
+    if (rt.thuban_.active && u->getType() == BWAPI::UnitTypes::Protoss_High_Templar)
+    {
+      templarSupply += u->getType().supplyRequired() * 0.5;
+      continue;
+    }
     if (b.enemyHasZerg && u->getType() == BWAPI::UnitTypes::Terran_Wraith) continue;
     if (u->getType() == BWAPI::UnitTypes::Terran_Vulture &&
         rt.mapControlVultureIds_.find(u->getID()) != rt.mapControlVultureIds_.end())
@@ -2593,7 +2612,9 @@ void issueArmyOrder(Runtime& rt, const Order& o)
     // 1) Initial wave launch once a cohesive field force is ready.
     //    Account for Marines garrisoned in Bunkers and autonomous map-control/air wings so
     //    field reserveSupply never deadlocks behind o.minArmySupply.
-    const double launchThreshold = std::max(14.0, o.minArmySupply - (protoss ? stationed : 8.0));
+    // Thuban's rear-line Templars count towards armySupply but follow the
+    // wave independently. Still require at least 14 supply in the vanguard.
+    const double launchThreshold = std::max(14.0, o.minArmySupply - (protoss ? stationed + templarSupply : 8.0));
     if (strikeUnits.empty() && reserveSupply + 1e-6 >= launchThreshold)
     {
       std::set<int> keepHomeIds;
