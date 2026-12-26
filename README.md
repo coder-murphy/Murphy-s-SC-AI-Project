@@ -128,6 +128,8 @@ npm run dev
 
 ### 3. 构建 WPF 桌面配置器 (`configurator/`)
 
+要显示原版按钮、指令图标和分段进度条，首次构建前运行 `./tools/import-hud-icons.ps1`。脚本默认从项目上一级游戏目录读取 MPQ，使用客户端自带的 32 位 `Libs/SFmpq.dll`。其他安装位置可用 `-ClientDir` 和 `-Library` 指定。生成的 `configurator/Assets/Hud/commands.png` 仅嵌入本地构建，不提交到 Git。跳过导入时，队列使用通道图标。
+
 ```powershell
 dotnet build configurator\ScAiConfigurator.csproj -c Release
 configurator\bin\Release\net11.0-windows\ScAiConfigurator.exe

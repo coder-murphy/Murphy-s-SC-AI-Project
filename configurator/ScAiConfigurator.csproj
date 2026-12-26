@@ -15,6 +15,7 @@
   <ItemGroup>
     <!-- Local-only StarCraft 1 artwork dropped into Assets/Background (gitignored). -->
     <Content Include="Assets\Background\**\*.*" CopyToOutputDirectory="PreserveNewest" />
+    <EmbeddedResource Include="Assets\Hud\commands.png" Condition="Exists('Assets\Hud\commands.png')" LogicalName="ScAi.CommandIcons.png" />
   </ItemGroup>
 
 </Project>

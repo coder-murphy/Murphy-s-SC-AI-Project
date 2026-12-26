@@ -159,7 +159,7 @@
                                                     <ColumnDefinition Width="*" />
                                                 </Grid.ColumnDefinitions>
                                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center" ToolTip="{Binding Key}">
-                                                    <materialDesign:PackIcon Kind="{Binding Icon}" Foreground="{Binding Tint}" Width="14" Height="14" />
+                                                    <Border Width="2" Height="12" Background="{Binding Tint}" CornerRadius="1" />
                                                     <TextBlock Text="{Binding Title}" Foreground="{Binding Tint}" FontSize="11" FontWeight="SemiBold" Margin="4,0,0,0" />
                                                 </StackPanel>
                                                 <TextBlock x:Name="Idle" Grid.Column="1" Text="空闲" Visibility="Collapsed"
@@ -172,22 +172,43 @@
                                                         <DataTemplate>
                                                             <StackPanel Width="40" Margin="2,2,2,1" ToolTip="{Binding Detail}"
                                                                         AutomationProperties.Name="{Binding Detail}">
-                                                                <Border Background="#1B2A3E" CornerRadius="5" BorderBrush="#324863" BorderThickness="1"
-                                                                        Height="29" Opacity="{Binding Opacity}">
-                                                                    <materialDesign:PackIcon Kind="{Binding Icon}" Foreground="{Binding Tint}"
-                                                                                             Width="21" Height="21" VerticalAlignment="Center" HorizontalAlignment="Center" />
-                                                                </Border>
-                                                                <Grid Height="3" Margin="0,3,0,2">
-                                                                    <Border Background="#354860" CornerRadius="1.5" />
-                                                                    <Border Background="{Binding Tint}" CornerRadius="1.5" RenderTransformOrigin="0,0.5">
-                                                                        <Border.RenderTransform><ScaleTransform ScaleX="{Binding Fraction}" /></Border.RenderTransform>
-                                                                    </Border>
-                                                                </Grid>
+                                                                <StackPanel x:Name="Native" Width="36" UseLayoutRounding="True"
+                                                                            SnapsToDevicePixels="True" RenderOptions.BitmapScalingMode="NearestNeighbor">
+                                                                    <Grid Height="35" Background="Black">
+                                                                        <Image Source="{Binding Art.Button}" Stretch="Fill" />
+                                                                        <Image Source="{Binding Art.Icon}" Opacity="{Binding Opacity}"
+                                                                               Width="32" Height="32" Margin="2,2,2,1" Stretch="Fill" />
+                                                                    </Grid>
+                                                                    <Grid Height="9" Margin="0,2,0,1">
+                                                                        <Image Source="{Binding Art.EmptyBar}" Stretch="Fill" />
+                                                                        <Image Source="{Binding Art.FullBar}" Stretch="Fill">
+                                                                            <Image.Clip>
+                                                                                <RectangleGeometry Rect="0,0,36,9">
+                                                                                    <RectangleGeometry.Transform>
+                                                                                        <ScaleTransform ScaleX="{Binding Fraction}" />
+                                                                                    </RectangleGeometry.Transform>
+                                                                                </RectangleGeometry>
+                                                                            </Image.Clip>
+                                                                        </Image>
+                                                                    </Grid>
+                                                                </StackPanel>
+                                                                <StackPanel x:Name="Fallback" Visibility="Collapsed">
+                                                                    <materialDesign:PackIcon Kind="{Binding Fallback}" Foreground="{Binding Tint}"
+                                                                                             Width="23" Height="23" Margin="0,6" HorizontalAlignment="Center" />
+                                                                    <ProgressBar Height="3" Margin="2,5,2,4" Maximum="1" Value="{Binding Fraction, Mode=OneWay}"
+                                                                                 Foreground="{Binding Tint}" Background="#354860" />
+                                                                </StackPanel>
                                                                 <TextBlock Text="{Binding Label}" Foreground="#DFE9F6" TextAlignment="Center"
                                                                            FontSize="10" TextTrimming="CharacterEllipsis" />
                                                                 <TextBlock Text="{Binding Caption}" Foreground="{Binding Tint}" TextAlignment="Center"
                                                                            FontSize="9.5" FontWeight="SemiBold" />
                                                             </StackPanel>
+                                                            <DataTemplate.Triggers>
+                                                                <DataTrigger Binding="{Binding Art}" Value="{x:Null}">
+                                                                    <Setter TargetName="Native" Property="Visibility" Value="Collapsed" />
+                                                                    <Setter TargetName="Fallback" Property="Visibility" Value="Visible" />
+                                                                </DataTrigger>
+                                                            </DataTemplate.Triggers>
                                                         </DataTemplate>
                                                     </ItemsControl.ItemTemplate>
                                                 </ItemsControl>

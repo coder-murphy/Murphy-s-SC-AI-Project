@@ -98,6 +98,7 @@ configurator/config.json
 # Local StarCraft 1 artwork for the UI background (copyrighted: keep out of the repo)
 configurator/Assets/Background/*
 !configurator/Assets/Background/.gitkeep
+configurator/Assets/Hud/
 
 # Web block editor (phase 2)
 editor/node_modules/
