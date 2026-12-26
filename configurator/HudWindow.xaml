@@ -12,6 +12,83 @@
         Topmost="True"
         FontFamily="Segoe UI, Microsoft YaHei UI">
 
+    <Window.Resources>
+        <Style x:Key="IconGroup" TargetType="ItemsControl">
+            <Setter Property="ItemsPanel">
+                <Setter.Value><ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate></Setter.Value>
+            </Setter>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ItemsControl">
+                        <Grid Margin="0,4,0,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="34"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="{TemplateBinding Tag}" Foreground="#A4B8D0" FontSize="11"
+                                       VerticalAlignment="Top" Margin="0,10,0,0"/>
+                            <ItemsPresenter Grid.Column="1"/>
+                        </Grid>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+            <Setter Property="ItemTemplate">
+                <Setter.Value>
+                    <DataTemplate>
+                        <Grid Width="41" Height="42" ToolTip="{Binding Detail}" Background="Transparent"
+                              ToolTipService.InitialShowDelay="150" AutomationProperties.Name="{Binding Detail}"
+                              UseLayoutRounding="True" SnapsToDevicePixels="True" RenderOptions.BitmapScalingMode="NearestNeighbor">
+                            <Border x:Name="Frame" Width="40" Height="39" BorderThickness="2" CornerRadius="4"
+                                    HorizontalAlignment="Left" VerticalAlignment="Top" BorderBrush="Transparent">
+                                <Grid Background="Black">
+                                    <Image Source="{Binding Art.Button}" Stretch="Fill"/>
+                                    <Image Source="{Binding Art.Icon}" Stretch="Fill" Width="32" Height="32" Margin="2,2,2,1"/>
+                                    <TextBlock x:Name="Fallback" Visibility="Collapsed" Text="{Binding Label}"
+                                               VerticalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap"
+                                               Margin="0,0,0,6" FontSize="10" MaxHeight="28" Foreground="#FFD369"/>
+                                </Grid>
+                            </Border>
+                            <Border x:Name="Badge" Background="#071B31" BorderBrush="#55BCE7" BorderThickness="1"
+                                    MinWidth="17" Height="17" CornerRadius="9" Padding="3,0" Margin="0,0,0,1"
+                                    HorizontalAlignment="Right" VerticalAlignment="Bottom">
+                                <TextBlock x:Name="Amount" Text="{Binding Badge}" Foreground="#E2F7FF"
+                                           FontFamily="Segoe UI" FontWeight="Bold" FontSize="11"
+                                           VerticalAlignment="Center" HorizontalAlignment="Center"/>
+                            </Border>
+                        </Grid>
+                        <DataTemplate.Triggers>
+                            <DataTrigger Binding="{Binding Art}" Value="{x:Null}">
+                                <Setter TargetName="Fallback" Property="Visibility" Value="Visible"/>
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding Badge}" Value="{x:Null}">
+                                <Setter TargetName="Badge" Property="Visibility" Value="Collapsed"/>
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding Level}" Value="True">
+                                <Setter TargetName="Badge" Property="Background" Value="#281E0A"/>
+                                <Setter TargetName="Badge" Property="BorderBrush" Value="#F2BD4B"/>
+                                <Setter TargetName="Amount" Property="Foreground" Value="#FFE798"/>
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding Disabled}" Value="True">
+                                <Setter TargetName="Badge" Property="Background" Value="#141D27"/>
+                                <Setter TargetName="Badge" Property="BorderBrush" Value="#677589"/>
+                                <Setter TargetName="Amount" Property="Foreground" Value="#BAC6D5"/>
+                                <Setter TargetName="Fallback" Property="Foreground" Value="#9BA5B2"/>
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding Busy}" Value="True">
+                                <Setter TargetName="Frame" Property="BorderBrush" Value="#50E2FF"/>
+                            </DataTrigger>
+                        </DataTemplate.Triggers>
+                    </DataTemplate>
+                </Setter.Value>
+            </Setter>
+            <Style.Triggers>
+                <Trigger Property="HasItems" Value="False">
+                    <Setter Property="Visibility" Value="Collapsed"/>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+    </Window.Resources>
+
     <Border Margin="4" CornerRadius="10" Background="#EE0B1018" BorderBrush="#334B69" BorderThickness="1">
         <Border.Effect>
             <DropShadowEffect BlurRadius="14" ShadowDepth="0" Opacity="0.55" Color="#000000" />
@@ -235,15 +312,24 @@
                                 <TextBlock Text="单位 / 建筑" FontSize="11" FontWeight="Bold" Foreground="#FFD180" />
                                 <TextBlock x:Name="BuildMetaText" HorizontalAlignment="Right" Text="残楼 0 · 预留 0 · 拉黑 0" FontSize="10" Foreground="#8EA3BC" />
                             </Grid>
-                            <WrapPanel x:Name="UnitsPanel" />
+                            <ItemsControl x:Name="UnitsPanel" Style="{StaticResource IconGroup}" Tag="部队"/>
+                            <ItemsControl x:Name="BuildingsPanel" Style="{StaticResource IconGroup}" Tag="建筑"/>
                         </StackPanel>
                     </Border>
 
                     <!-- Techs & Upgrades -->
                     <Border Background="#111926" BorderBrush="#233247" BorderThickness="1" CornerRadius="7" Padding="9,7" Margin="0,0,0,7">
                         <StackPanel>
-                            <TextBlock Text="科技 / 升级" FontSize="11" FontWeight="Bold" Foreground="#FFD180" Margin="0,0,0,3" />
-                            <TextBlock x:Name="TechText" Text="（暂无关键科技）" FontSize="10.5" FontFamily="Consolas" Foreground="#CBD5E1" TextWrapping="Wrap" />
+                            <DockPanel Margin="0,0,0,4">
+                                <TextBlock Text="科技 / 升级" FontSize="11" FontWeight="Bold" Foreground="#FFD180"/>
+                                <TextBlock HorizontalAlignment="Right" FontSize="10" VerticalAlignment="Center">
+                                    <Run Foreground="#939EAD" Text="● 未研究"/>
+                                    <Run Foreground="#44D8FF" Text="   □ 研究中"/>
+                                    <Run Foreground="#FFD65A" Text="   ● 已完成"/>
+                                </TextBlock>
+                            </DockPanel>
+                            <ItemsControl x:Name="LevelPanel" Style="{StaticResource IconGroup}" Tag="攻防"/>
+                            <ItemsControl x:Name="TechPanel" Style="{StaticResource IconGroup}" Tag="科技"/>
                         </StackPanel>
                     </Border>
 

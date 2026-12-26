@@ -36,16 +36,16 @@ public partial class HudWindow : Window
 
     private void Records_Click(object sender, RoutedEventArgs e) => RecordsRequested?.Invoke(this, e);
 
-    private static readonly HashSet<string> StarterNoiseTechs = new()
-    {
-        "", "Scanner_Sweep", "Defensive_Matrix", "Infestation", "Dark_Swarm",
-        "Parasite", "Archon_Warp", "Dark_Archon_Meld", "Feedback", "Healing", "Nuclear_Strike"
-    };
+    private readonly HudInventory _inventory = new();
 
     public HudWindow(string clientDir)
     {
         InitializeComponent();
         QueueLanes.ItemsSource = _lanes;
+        UnitsPanel.ItemsSource = _inventory.Units;
+        BuildingsPanel.ItemsSource = _inventory.Buildings;
+        LevelPanel.ItemsSource = _inventory.Levels;
+        TechPanel.ItemsSource = _inventory.Techs;
         _clientDir = clientDir;
         _timer.Tick += (_, _) => Refresh();
         Loaded += (_, _) =>
@@ -64,6 +64,7 @@ public partial class HudWindow : Window
         {
             LineupText.Visibility = Visibility.Collapsed;
             foreach (var lane in _lanes) lane.Items.Clear();
+            _inventory.Clear();
             QueueSummary.Text = "5 通道";
         }
         _clientDir = clientDir;
@@ -281,71 +282,7 @@ public partial class HudWindow : Window
             int blockedCount = r.TryGetProperty("blockedTiles", out var bt) && bt.ValueKind == JsonValueKind.Array ? bt.GetArrayLength() : 0;
             BuildMetaText.Text = $"残楼 {unfinishedCount} · 预留 {pendingCount} · 拉黑 {blockedCount}";
 
-            // Units census chips
-            UnitsPanel.Children.Clear();
-            if (r.TryGetProperty("units", out var units) && units.ValueKind == JsonValueKind.Object)
-            {
-                foreach (var prop in units.EnumerateObject().OrderByDescending(p => p.Value.GetInt32()))
-                {
-                    int cnt = prop.Value.GetInt32();
-                    if (cnt <= 0) continue;
-                    string unitLabel = HudQueue.ShortName(prop.Name);
-                    var chip = new Border
-                    {
-                        Background = new SolidColorBrush(Color.FromRgb(0x18, 0x24, 0x35)),
-                        BorderBrush = new SolidColorBrush(Color.FromRgb(0x2B, 0x3E, 0x56)),
-                        BorderThickness = new Thickness(1),
-                        CornerRadius = new CornerRadius(4),
-                        Padding = new Thickness(6, 2, 6, 2),
-                        Margin = new Thickness(0, 0, 4, 4),
-                        ToolTip = prop.Name,
-                        Child = new TextBlock
-                        {
-                            Text = $"{unitLabel} {cnt}",
-                            FontSize = 10.5,
-                            FontFamily = new FontFamily("Consolas"),
-                            Foreground = new SolidColorBrush(Color.FromRgb(0xE2, 0xE8, 0xF0))
-                        }
-                    };
-                    UnitsPanel.Children.Add(chip);
-                }
-            }
-
-            // Techs & upgrades
-            var techItems = new List<string>();
-            if (r.TryGetProperty("techs", out var ts) && ts.ValueKind == JsonValueKind.Array)
-            {
-                foreach (var t in ts.EnumerateArray())
-                {
-                    var name = t.GetString() ?? "";
-                    if (!StarterNoiseTechs.Contains(name)) techItems.Add($"✓{name}");
-                }
-            }
-            if (r.TryGetProperty("upgrades", out var ups) && ups.ValueKind == JsonValueKind.Array)
-            {
-                foreach (var u in ups.EnumerateArray())
-                {
-                    var name = u.GetString() ?? "";
-                    if (!string.IsNullOrEmpty(name)) techItems.Add($"↑{name}");
-                }
-            }
-            if (r.TryGetProperty("researching", out var rs) && rs.ValueKind == JsonValueKind.Array)
-            {
-                foreach (var x in rs.EnumerateArray())
-                {
-                    var name = x.GetString() ?? "";
-                    if (!string.IsNullOrEmpty(name)) techItems.Add($"⏳{name}");
-                }
-            }
-            if (r.TryGetProperty("upgrading", out var us) && us.ValueKind == JsonValueKind.Array)
-            {
-                foreach (var x in us.EnumerateArray())
-                {
-                    var name = x.GetString() ?? "";
-                    if (!string.IsNullOrEmpty(name)) techItems.Add($"⏳{name}");
-                }
-            }
-            TechText.Text = techItems.Count > 0 ? string.Join("  ", techItems) : "（暂无关键科技）";
+            _inventory.Update(r);
 
             // Live blackbox feed
             EventsPanel.Children.Clear();

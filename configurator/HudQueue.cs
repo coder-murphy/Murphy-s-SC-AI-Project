@@ -5,7 +5,7 @@ using MaterialDesignThemes.Wpf;
 
 namespace ScAiConfigurator;
 
-// The HUD shares the same short names between census chips and queue tiles.
+// The queue, unit census and research panel share one command catalog.
 internal static class HudQueue
 {
     // Zero-based cmdicons.grp frames. Unit IDs map directly, while abilities
@@ -18,6 +18,8 @@ internal static class HudQueue
         ["Terran_Medic"] = ("护士", 34),
         ["Terran_Ghost"] = ("幽灵", 1),
         ["Terran_Vulture"] = ("秃鹫", 2),
+        ["Terran_Vulture_Spider_Mine"] = ("蜘蛛雷", 13),
+        ["Terran_Civilian"] = ("平民", 15),
         ["Terran_Siege_Tank_Tank_Mode"] = ("坦克", 5),
         ["Terran_Siege_Tank_Siege_Mode"] = ("架坦", 30),
         ["Terran_Goliath"] = ("机器人", 3),
@@ -77,6 +79,11 @@ internal static class HudQueue
         ["Protoss_Arbiter_Tribunal"] = ("仲裁庭", 170),
         ["Protoss_Robotics_Support_Bay"] = ("机械库", 171),
         ["Protoss_Shield_Battery"] = ("护盾站", 172),
+        ["Zerg_Larva"] = ("幼虫", 35),
+        ["Zerg_Egg"] = ("虫卵", 36),
+        ["Zerg_Lurker_Egg"] = ("地刺卵", 36), // Frame 97 is blank in the classic atlas.
+        ["Zerg_Cocoon"] = ("虫茧", 59),
+        ["Zerg_Broodling"] = ("寄生虫", 40),
         ["Zerg_Drone"] = ("工蜂", 41),
         ["Zerg_Zergling"] = ("小狗", 37),
         ["Zerg_Hydralisk"] = ("刺蛇", 38),
@@ -90,6 +97,7 @@ internal static class HudQueue
         ["Zerg_Infested_Terran"] = ("感染兵", 50),
         ["Zerg_Devourer"] = ("吞噬者", 62),
         ["Zerg_Overlord"] = ("领主", 42),
+        ["Zerg_Infested_Command_Center"] = ("感染基地", 130),
         ["Zerg_Hatchery"] = ("一本", 131),
         ["Zerg_Lair"] = ("二本", 132),
         ["Zerg_Hive"] = ("三本", 133),
@@ -106,80 +114,6 @@ internal static class HudQueue
         ["Zerg_Creep_Colony"] = ("菌落", 143),
         ["Zerg_Spore_Colony"] = ("孢子塔", 144),
         ["Zerg_Sunken_Colony"] = ("地堡", 146),
-        ["Protoss_Ground_Armor"] = ("地甲", 303),
-        ["Protoss_Ground_Weapons"] = ("地攻", 305),
-        ["Protoss_Air_Armor"] = ("空甲", 304),
-        ["Protoss_Air_Weapons"] = ("空攻", 306),
-        ["Protoss_Plasma_Shields"] = ("护盾", 310),
-        ["Leg_Enhancements"] = ("提速", 307),
-        ["Psionic_Storm"] = ("闪电", 275),
-        ["Singularity_Charge"] = ("射程", 281),
-        ["Scarab_Damage"] = ("甲虫攻", 314),
-        ["Reaver_Capacity"] = ("甲虫仓", 315),
-        ["Gravitic_Drive"] = ("运输速", 316),
-        ["Sensor_Array"] = ("OB视野", 317),
-        ["Gravitic_Boosters"] = ("OB速度", 276),
-        ["Khaydarin_Amulet"] = ("电兵能", 318),
-        ["Apial_Sensors"] = ("侦察眼", 319),
-        ["Gravitic_Thrusters"] = ("侦察速", 320),
-        ["Carrier_Capacity"] = ("机库", 321),
-        ["Khaydarin_Core"] = ("仲裁能", 322),
-        ["Argus_Jewel"] = ("海盗能", 383),
-        ["Argus_Talisman"] = ("黑球能", 385),
-        ["Hallucination"] = ("幻象", 277),
-        ["Recall"] = ("召回", 280),
-        ["Stasis_Field"] = ("冰冻", 278),
-        ["Disruption_Web"] = ("干扰网", 369),
-        ["Mind_Control"] = ("心控", 371),
-        ["Maelstrom"] = ("漩涡", 381),
-        ["Terran_Infantry_Armor"] = ("步兵甲", 292),
-        ["Terran_Infantry_Weapons"] = ("步兵攻", 288),
-        ["Terran_Vehicle_Plating"] = ("机械甲", 293),
-        ["Terran_Vehicle_Weapons"] = ("机械攻", 289),
-        ["Terran_Ship_Plating"] = ("空甲", 291),
-        ["Terran_Ship_Weapons"] = ("空攻", 290),
-        ["Apollo_Reactor"] = ("隐飞能", 284),
-        ["Titan_Reactor"] = ("球能量", 248),
-        ["Charon_Boosters"] = ("空射程", 380),
-        ["Cloaking_Field"] = ("隐形", 252),
-        ["EMP_Shockwave"] = ("EMP", 241),
-        ["Ion_Thrusters"] = ("车速", 287),
-        ["Irradiate"] = ("辐射", 242),
-        ["Spider_Mines"] = ("布雷", 243),
-        ["Stim_Packs"] = ("兴奋剂", 237),
-        ["Tank_Siege_Mode"] = ("架坦", 245),
-        ["U_238_Shells"] = ("射程", 238),
-        ["Ocular_Implants"] = ("幽灵眼", 249),
-        ["Moebius_Reactor"] = ("幽灵能", 256),
-        ["Colossus_Reactor"] = ("大舰能", 285),
-        ["Caduceus_Reactor"] = ("护士能", 384),
-        ["Lockdown"] = ("锁定", 240),
-        ["Yamato_Gun"] = ("大和炮", 251),
-        ["Personnel_Cloaking"] = ("隐身", 252),
-        ["Restoration"] = ("恢复", 366),
-        ["Optical_Flare"] = ("致盲", 373),
-        ["Zerg_Carapace"] = ("甲壳", 297),
-        ["Zerg_Flyer_Carapace"] = ("空甲", 298),
-        ["Zerg_Melee_Attacks"] = ("近攻", 299),
-        ["Zerg_Flyer_Attacks"] = ("空攻", 301),
-        ["Zerg_Missile_Attacks"] = ("远攻", 300),
-        ["Grooved_Spines"] = ("射程", 268),
-        ["Lurker_Aspect"] = ("地刺", 376),
-        ["Metabolic_Boost"] = ("狗速", 263),
-        ["Muscular_Augments"] = ("蛇速", 266),
-        ["Ventral_Sacs"] = ("空投", 261),
-        ["Antennae"] = ("领主眼", 262),
-        ["Pneumatized_Carapace"] = ("领主速", 296),
-        ["Adrenal_Glands"] = ("狗攻速", 264),
-        ["Gamete_Meiosis"] = ("皇后能", 294),
-        ["Metasynaptic_Node"] = ("蝎子能", 295),
-        ["Chitinous_Plating"] = ("牛甲", 379),
-        ["Anabolic_Synthesis"] = ("牛速", 378),
-        ["Burrowing"] = ("钻地", 259),
-        ["Spawn_Broodlings"] = ("寄生虫", 40),
-        ["Plague"] = ("瘟疫", 265),
-        ["Consume"] = ("吞食", 302),
-        ["Ensnare"] = ("诱捕", 267),
         ["trainWorker"] = ("工人", 7),
         ["ensureSupply"] = ("补给", 109),
         ["ensureGas"] = ("气矿", 110),
@@ -187,9 +121,120 @@ internal static class HudQueue
         ["expand"] = ("分矿", 106),
     };
 
-    internal static string ShortName(string name) =>
-        Symbols.TryGetValue(name, out var symbol) ? symbol.Label :
-        name.Replace("Terran_", "").Replace("Protoss_", "").Replace("Zerg_", "").Replace('_', ' ');
+    internal sealed record Research(string Name, string Label, int Frame, bool Multi = false);
+
+    // Researchable items only. The queue and the HUD use the same frame IDs.
+    internal static readonly Dictionary<CommandArt.Race, Research[]> ResearchByRace = new()
+    {
+        [CommandArt.Race.Terran] =
+        [
+            new("Terran_Infantry_Armor", "步兵甲", 292, Multi: true),
+            new("Terran_Infantry_Weapons", "步兵攻", 288, Multi: true),
+            new("Terran_Vehicle_Plating", "机械甲", 293, Multi: true),
+            new("Terran_Vehicle_Weapons", "机械攻", 289, Multi: true),
+            new("Terran_Ship_Plating", "空甲", 291, Multi: true),
+            new("Terran_Ship_Weapons", "空攻", 290, Multi: true),
+            new("Stim_Packs", "兴奋剂", 237),
+            new("U_238_Shells", "射程", 238),
+            new("Restoration", "恢复", 366),
+            new("Optical_Flare", "致盲", 373),
+            new("Caduceus_Reactor", "护士能", 384),
+
+            new("Spider_Mines", "布雷", 243),
+            new("Ion_Thrusters", "车速", 287),
+            new("Tank_Siege_Mode", "架坦", 245),
+            new("Charon_Boosters", "空射程", 380),
+
+            new("Cloaking_Field", "隐形", 252),
+            new("Apollo_Reactor", "隐飞能", 284),
+
+            new("EMP_Shockwave", "EMP", 241),
+            new("Irradiate", "辐射", 242),
+            new("Titan_Reactor", "球能量", 248),
+
+            new("Yamato_Gun", "大和炮", 251),
+            new("Colossus_Reactor", "大舰能", 285),
+
+            new("Lockdown", "锁定", 240),
+            new("Personnel_Cloaking", "隐身", 252),
+            new("Ocular_Implants", "幽灵眼", 249),
+            new("Moebius_Reactor", "幽灵能", 256),
+        ],
+        [CommandArt.Race.Protoss] =
+        [
+            new("Protoss_Ground_Armor", "地甲", 303, Multi: true),
+            new("Protoss_Ground_Weapons", "地攻", 305, Multi: true),
+            new("Protoss_Air_Armor", "空甲", 304, Multi: true),
+            new("Protoss_Air_Weapons", "空攻", 306, Multi: true),
+            new("Protoss_Plasma_Shields", "护盾", 310, Multi: true),
+            new("Singularity_Charge", "射程", 281),
+            new("Leg_Enhancements", "提速", 307),
+
+            new("Psionic_Storm", "闪电", 275),
+            new("Hallucination", "幻象", 277),
+            new("Khaydarin_Amulet", "电兵能", 318),
+            new("Mind_Control", "心控", 371),
+            new("Maelstrom", "漩涡", 381),
+            new("Argus_Talisman", "黑球能", 385),
+
+            new("Scarab_Damage", "甲虫攻", 314),
+            new("Reaver_Capacity", "甲虫仓", 315),
+            new("Gravitic_Drive", "运输速", 316),
+
+            new("Sensor_Array", "OB视野", 317),
+            new("Gravitic_Boosters", "OB速度", 276),
+
+            new("Apial_Sensors", "侦察眼", 319),
+            new("Gravitic_Thrusters", "侦察速", 320),
+            new("Carrier_Capacity", "机库", 321),
+            new("Disruption_Web", "干扰网", 369),
+            new("Argus_Jewel", "海盗能", 383),
+
+            new("Stasis_Field", "冰冻", 278),
+            new("Recall", "召回", 280),
+            new("Khaydarin_Core", "仲裁能", 322),
+        ],
+        [CommandArt.Race.Zerg] =
+        [
+            new("Zerg_Carapace", "甲壳", 297, Multi: true),
+            new("Zerg_Flyer_Carapace", "空甲", 298, Multi: true),
+            new("Zerg_Melee_Attacks", "近攻", 299, Multi: true),
+            new("Zerg_Flyer_Attacks", "空攻", 301, Multi: true),
+            new("Zerg_Missile_Attacks", "远攻", 300, Multi: true),
+            new("Burrowing", "钻地", 259),
+            new("Ventral_Sacs", "空投", 261),
+            new("Antennae", "领主眼", 262),
+            new("Pneumatized_Carapace", "领主速", 296),
+
+            new("Metabolic_Boost", "狗速", 263),
+            new("Adrenal_Glands", "狗攻速", 264),
+
+            new("Muscular_Augments", "蛇速", 266),
+            new("Grooved_Spines", "射程", 268),
+            new("Lurker_Aspect", "地刺", 376),
+
+            new("Spawn_Broodlings", "产卵", 40),
+            new("Ensnare", "诱捕", 267),
+            new("Gamete_Meiosis", "皇后能", 294),
+
+            new("Consume", "吞食", 302),
+            new("Plague", "瘟疫", 265),
+            new("Metasynaptic_Node", "蝎子能", 295),
+
+            new("Chitinous_Plating", "牛甲", 379),
+            new("Anabolic_Synthesis", "牛速", 378),
+        ],
+    };
+
+    static HudQueue()
+    {
+        foreach (var tech in ResearchByRace.Values.SelectMany(items => items))
+            Symbols.Add(tech.Name, (tech.Label, tech.Frame));
+    }
+
+    internal static (string Label, int Frame) Symbol(string name) =>
+        Symbols.TryGetValue(name, out var symbol) ? symbol :
+        (name.Replace("Terran_", "").Replace("Protoss_", "").Replace("Zerg_", "").Replace('_', ' '), -1);
 
     internal sealed record Tile(string Label, CommandArt? Art, PackIconKind Fallback, Brush Tint, string Caption,
                                 double Fraction, bool Active, string Detail)
@@ -218,10 +263,10 @@ internal static class HudQueue
         return brush;
     }
 
-    private static string Read(JsonElement item, string key) =>
+    internal static string Read(JsonElement item, string key) =>
         item.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : "";
 
-    private static CommandArt.Race RaceOf(JsonElement state)
+    internal static CommandArt.Race RaceOf(JsonElement state)
     {
         if (state.TryGetProperty("units", out var units) && units.ValueKind == JsonValueKind.Object)
         {
@@ -243,7 +288,7 @@ internal static class HudQueue
 
     private static Tile MakeTile(CommandArt.Race race, Lane lane, string name, string status, double? progress, string suffix = "")
     {
-        var label = ShortName(name) + suffix;
+        var label = Symbol(name).Label + suffix;
         // Pending executor commands may have no BWAPI unit name yet.
         var iconName = name switch
         {
@@ -317,13 +362,18 @@ internal static class HudQueue
         {
             // Keep simultaneous production ahead of queued orders from other buildings.
             var items = next[lane.Key].OrderByDescending(t => t.Active).ToList();
-            while (lane.Items.Count > items.Count) lane.Items.RemoveAt(lane.Items.Count - 1);
-            for (var i = 0; i < items.Count; i++)
-            {
-                if (i == lane.Items.Count) lane.Items.Add(items[i]);
-                else if (lane.Items[i] != items[i]) lane.Items[i] = items[i];
-            }
+            Sync(lane.Items, items);
         }
         return active + other == 0 ? "5 通道 · 空闲" : $"共 {active + other} 项   ·   进行中 {active}";
+    }
+
+    internal static void Sync<T>(ObservableCollection<T> current, IReadOnlyList<T> next)
+    {
+        while (current.Count > next.Count) current.RemoveAt(current.Count - 1);
+        for (var i = 0; i < next.Count; i++)
+        {
+            if (i == current.Count) current.Add(next[i]);
+            else if (!EqualityComparer<T>.Default.Equals(current[i], next[i])) current[i] = next[i];
+        }
     }
 }

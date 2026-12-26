@@ -1,4 +1,5 @@
 using System.Windows;
+using System.Windows.Media;
 using System.Windows.Media.Imaging;
 
 namespace ScAiConfigurator;
@@ -10,7 +11,7 @@ internal sealed record CommandArt(BitmapSource Icon, BitmapSource Button, Bitmap
     internal enum Race { Terran, Protoss, Zerg }
 
     private static readonly BitmapSource? Sheet = LoadSheet();
-    private static readonly Dictionary<(Race, int), CommandArt> Cache = new();
+    private static readonly Dictionary<(Race, int, bool), CommandArt> Cache = new();
 
     private static BitmapSource? LoadSheet()
     {
@@ -21,10 +22,11 @@ internal sealed record CommandArt(BitmapSource Icon, BitmapSource Button, Bitmap
         return sheet;
     }
 
-    public static CommandArt? Get(Race race, int frame)
+    public static CommandArt? Get(Race race, int frame, bool disabled = false)
     {
         if (Sheet == null) return null;
-        if (Cache.TryGetValue((race, frame), out var art)) return art;
+        var key = (race, frame, disabled);
+        if (Cache.TryGetValue(key, out var art)) return art;
 
         BitmapSource Crop(int x, int y, int width, int height)
         {
@@ -34,8 +36,15 @@ internal sealed record CommandArt(BitmapSource Icon, BitmapSource Button, Bitmap
         }
 
         var barY = 640 + (int)race * 9;
-        return Cache[(race, frame)] = new CommandArt(
-            Crop(frame % 20 * 32, frame / 20 * 32, 32, 32),
+        bool nativeGray = Sheet.PixelWidth >= 1280;
+        var icon = Crop(frame % 20 * 32 + (disabled && nativeGray ? 640 : 0), frame / 20 * 32, 32, 32);
+        if (disabled && !nativeGray)
+        {
+            // First-generation portable atlases only contain the gold frames.
+            icon = new FormatConvertedBitmap(icon, PixelFormats.Gray8, null, 0);
+            icon.Freeze();
+        }
+        return Cache[key] = new CommandArt(icon,
             Crop((int)race * 36, 640, 36, 35),
             Crop(108, barY, 36, 9),
             Crop(144, barY, 36, 9));

@@ -102,16 +102,27 @@ internal static class ImportHudIcons
         var table = Pixels(pcx, 96, 1);
         var palette = Palette(pcx);
         var gold = (Color[])palette.Clone();
-        for (int i = 0; i < 16; ++i) gold[i] = palette[table[i]];
+        var gray = (Color[])palette.Clone();
+        // The first two index remaps are available and disabled commands.
+        for (int i = 0; i < 16; ++i)
+        {
+            gold[i] = palette[table[i]];
+            gray[i] = palette[table[16 + i]];
+        }
 
         int count = Word(icons, 0);
         if (count < 365 || count > 400) throw new InvalidDataException("Unexpected command icon count.");
         // 20 x 20 original 32px commands, followed by three 36px button faces
         // and a pair of progress strips for each race, in T/P/Z order.
-        using (var sheet = new Bitmap(640, 675, PixelFormat.Format32bppArgb))
+        // Keep the original 640px atlas intact at left. Add the disabled
+        // icons on the right so older configurators can still use this file.
+        using (var sheet = new Bitmap(1280, 675, PixelFormat.Format32bppArgb))
         {
             for (int i = 0; i < count; ++i)
+            {
                 Draw(sheet, i % 20 * 32, i / 20 * 32, icons, i, gold);
+                Draw(sheet, 640 + i % 20 * 32, i / 20 * 32, icons, i, gray);
+            }
             for (int race = 0; race < 3; ++race)
             {
                 char r = "tpz"[race];
