@@ -3,7 +3,7 @@
   "meta": {
     "name": "coop_protoss",
     "title": "GPT Thuban v1.0 · 右枢｜五兵营龙骑，双机场海盗船",
-    "description": "双兵营开局，余矿到 400、达到 18 农民或二矿动工就补到五兵营。单机械台出 3 架侦测器，首架侦测器后留 1 架运输机营救被困探机。双机场常备 4 艘海盗船，敌方空军成群时增至 6 艘。双矿研究闪电和提速，三矿八兵营补执政官。",
+    "description": "三兵营接锻炉，一攻开研后补第四兵营。二矿先落两门光子炮再补第五兵营，后续补足 5–6 门。单机械台出 3 架侦测器和 1 架救援运输机，侦测器先升视野再提速。双矿双锻炉，双星门常备 4 艘海盗船，成队后补第二控制核心并行升空攻空甲。",
     "version": 1,
     "race": "Protoss",
     "evalEveryFrames": 12
@@ -171,16 +171,35 @@
             ]
           },
           {
-            "type": "buildBuilding", "building": "Protoss_Gateway", "count": 5,
+            "type": "buildBuilding", "building": "Protoss_Gateway", "count": 3,
             "when": {
               "type": "any",
               "conds": [
                 { "type": "mineralsAtLeast", "value": 400 },
-                { "type": "workersAtLeast", "value": 18 },
-                { "type": "ownCountAtLeast", "unit": "Protoss_Nexus", "value": 2, "includePending": true },
-                { "type": "ownCountAtLeast", "unit": "Protoss_Gateway", "value": 3, "includePending": true }
+                { "type": "workersAtLeast", "value": 16 },
+                { "type": "armySupplyAtLeast", "value": 6 },
+                { "type": "ownCountAtLeast", "unit": "Protoss_Nexus", "value": 2, "includePending": true }
               ]
             }
+          }
+        ]
+      },
+      {
+        "type": "if",
+        "cond": { "type": "ownCountAtLeast", "unit": "Protoss_Gateway", "value": 3, "includePending": true },
+        "then": [
+          { "type": "buildBuilding", "building": "Protoss_Forge", "count": 1 },
+          {
+            "type": "research", "tech": "Protoss_Ground_Weapons",
+            "when": { "type": "not", "cond": { "type": "hasTech", "tech": "Protoss_Ground_Weapons" } }
+          },
+          {
+            "type": "buildBuilding", "building": "Protoss_Gateway", "count": 4,
+            "when": { "type": "hasTech", "tech": "Protoss_Ground_Weapons", "includePending": true }
+          },
+          {
+            "type": "buildBuilding", "building": "Protoss_Gateway", "count": 5,
+            "when": { "type": "ownCountAtLeast", "unit": "Protoss_Gateway", "value": 4, "includePending": true }
           }
         ]
       },
@@ -241,6 +260,14 @@
       { "type": "research", "tech": "Singularity_Charge" },
       {
         "type": "if",
+        "cond": { "type": "ownCountAtLeast", "unit": "Protoss_Observer", "value": 1, "includePending": false },
+        "then": [
+          { "type": "research", "tech": "Sensor_Array" },
+          { "type": "research", "tech": "Gravitic_Boosters", "when": { "type": "hasTech", "tech": "Sensor_Array" } }
+        ]
+      },
+      {
+        "type": "if",
         "cond": { "type": "not", "cond": { "type": "modeIs", "mode": "defend" } },
         "then": [
           {
@@ -283,11 +310,23 @@
       },
       { "type": "buildBuilding", "building": "Protoss_Observatory", "count": 1 },
       {
+        "type": "buildBuilding", "building": "Protoss_Forge", "count": 2,
+        "when": {
+          "type": "all",
+          "conds": [
+            { "type": "operationalBasesAtLeast", "count": 2, "minWorkers": 8 },
+            { "type": "ownCountAtLeast", "unit": "Protoss_Gateway", "value": 5 },
+            { "type": "hasTech", "tech": "Protoss_Ground_Weapons", "includePending": true }
+          ]
+        }
+      },
+      {
         "type": "buildBuilding", "building": "Protoss_Stargate", "count": 2,
         "when": {
           "type": "all",
           "conds": [
             { "type": "ownCountAtLeast", "unit": "Protoss_Robotics_Facility", "value": 1, "includePending": true },
+            { "type": "hasTech", "tech": "Protoss_Ground_Weapons", "includePending": true },
             { "type": "gasAtLeast", "value": 120 }
           ]
         }
@@ -353,14 +392,43 @@
       },
       { "type": "research", "tech": "Protoss_Ground_Weapons" },
       { "type": "research", "tech": "Protoss_Ground_Armor" },
+      {
+        "type": "if",
+        "cond": {
+          "type": "all",
+          "conds": [
+            { "type": "operationalBasesAtLeast", "count": 2, "minWorkers": 8 },
+            { "type": "ownCountAtLeast", "unit": "Protoss_Corsair", "value": 4, "includePending": false }
+          ]
+        },
+        "then": [
+          { "type": "research", "tech": "Protoss_Air_Weapons" },
+          { "type": "research", "tech": "Protoss_Air_Armor" },
+          {
+            "type": "buildBuilding", "building": "Protoss_Cybernetics_Core", "count": 2,
+            "when": {
+              "type": "all",
+              "conds": [
+                { "type": "gasAtLeast", "value": 150 },
+                { "type": "not", "cond": { "type": "hasTech", "tech": "Protoss_Air_Weapons" } }
+              ]
+            }
+          }
+        ]
+      },
       { "type": "trainUnit", "unit": "Protoss_Dragoon", "count": 10, "when": { "type": "gasAtLeast", "value": 50 } },
       { "type": "trainUnit", "unit": "Protoss_Zealot", "count": 8 },
       {
         "type": "if",
-        "cond": { "type": "ownCountAtLeast", "unit": "Protoss_Nexus", "value": 3, "includePending": false },
+        "cond": {
+          "type": "all",
+          "conds": [
+            { "type": "ownCountAtLeast", "unit": "Protoss_Nexus", "value": 3, "includePending": false },
+            { "type": "ownCountAtLeast", "unit": "Protoss_Gateway", "value": 5 }
+          ]
+        },
         "then": [
           { "type": "buildBuilding", "building": "Protoss_Gateway", "count": 6 },
-          { "type": "buildBuilding", "building": "Protoss_Forge", "count": 2 },
           { "type": "buildBuilding", "building": "Protoss_Gateway", "count": 8, "when": { "type": "operationalBasesAtLeast", "count": 3, "minWorkers": 9 } },
           { "type": "research", "tech": "Protoss_Plasma_Shields" },
           {

@@ -131,11 +131,15 @@ export const BWAPI_TECHS: BwapiOption[] = [
   // Protoss
   { id: 'Leg_Enhancements', label: '狂热者提速', race: 'Protoss', kind: 'upgrade', aliases: '叉子速度 提速' },
   { id: 'Singularity_Charge', label: '龙骑士射程', race: 'Protoss', kind: 'upgrade', aliases: '龙骑射程' },
+  { id: 'Sensor_Array', label: '侦测器视野', race: 'Protoss', kind: 'upgrade', aliases: 'ob视野 叮当视野' },
+  { id: 'Gravitic_Boosters', label: '侦测器提速', race: 'Protoss', kind: 'upgrade', aliases: 'ob速度 叮当提速' },
   { id: 'Psionic_Storm', label: '心灵风暴 (Storm)', race: 'Protoss', kind: 'tech', aliases: '闪电 心灵风暴 storm' },
   { id: 'Carrier_Capacity', label: '航母载机扩容 (Carrier Capacity)', race: 'Protoss', kind: 'upgrade', aliases: '小飞机 8飞机' },
   { id: 'Reaver_Capacity', label: '金甲炮弹扩容 (Reaver Capacity)', race: 'Protoss', kind: 'upgrade', aliases: '金甲炮弹 10发' },
   { id: 'Protoss_Ground_Weapons', label: '神族地面攻击', race: 'Protoss', kind: 'upgrade', aliases: '地面攻' },
   { id: 'Protoss_Ground_Armor', label: '神族地面防御', race: 'Protoss', kind: 'upgrade', aliases: '地面防' },
+  { id: 'Protoss_Air_Weapons', label: '神族空军攻击', race: 'Protoss', kind: 'upgrade', aliases: '空攻 海盗攻击' },
+  { id: 'Protoss_Air_Armor', label: '神族空军防御', race: 'Protoss', kind: 'upgrade', aliases: '空甲 海盗防御' },
   { id: 'Protoss_Plasma_Shields', label: '神族护盾升级', race: 'Protoss', kind: 'upgrade', aliases: '护盾' },
   // Zerg
   { id: 'Metabolic_Boost', label: '小狗提速', race: 'Zerg', kind: 'upgrade', aliases: '狗速 提速' },

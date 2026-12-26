@@ -149,10 +149,11 @@
       ]
     },
     {
-      "id": "hasTech", "category": "cond", "title": "科技已完成",
-      "summary": "指定科技或升级已经研究完成。",
+      "id": "hasTech", "category": "cond", "title": "科技进度",
+      "summary": "默认要求科技或升级已完成，也可计入已经开始的研究。",
       "params": [
-        { "name": "tech", "label": "科技/升级", "type": "techId", "required": true, "example": "Stim_Packs" }
+        { "name": "tech", "label": "科技/升级", "type": "techId", "required": true, "example": "Stim_Packs" },
+        { "name": "includePending", "label": "含研究中", "type": "boolean", "required": false, "default": false }
       ]
     },
     {

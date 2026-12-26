@@ -207,7 +207,8 @@
       "required": ["type", "tech"],
       "properties": {
         "type": { "const": "hasTech" },
-        "tech": { "type": "string", "minLength": 1 }
+        "tech": { "type": "string", "minLength": 1 },
+        "includePending": { "type": "boolean", "description": "是否计入已经开始的研究或升级，默认 false" }
       }
     },
     "condModeIs": {

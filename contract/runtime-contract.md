@@ -146,7 +146,7 @@ evalCond(node) -> bool:
   workersAtLeast              -> bb.workers >= evalExpr(node.value)
   armySupplyAtLeast           -> bb.army_supply >= evalExpr(node.value)
   ownCountAtLeast             -> bb.own_count[node.unit, includePending=(node.includePending ?? true)] >= evalExpr(node.value)
-  hasTech                     -> bb.tech[node.tech] == true
+  hasTech                     -> completed(node.tech) || ((node.includePending ?? false) && inProgress(node.tech))
   modeIs                      -> bb.mode == node.mode
   varAtLeast                  -> (bb.vars[node.name] ?? 0) >= node.value
   varEquals                   -> (bb.vars[node.name] ?? null) == node.value

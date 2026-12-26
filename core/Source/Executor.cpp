@@ -182,8 +182,13 @@ void Executor::tick(Runtime& rt)
   // Once three producers are online, continuous training can otherwise spend the
   // next building's minerals every cycle. Protect the opening production targets.
   const auto buildType = demand_[ChBuild].unit;
+  const bool firstForge = buildType == BWAPI::UnitTypes::Protoss_Forge && b.countAll(buildType) == 0;
   const bool protossOpening = hasDemand_[ChBuild] && b.armySupply >= 8.0 &&
       ((buildType == BWAPI::UnitTypes::Protoss_Gateway && b.countAll(buildType) < 5) ||
+       (buildType == BWAPI::UnitTypes::Protoss_Forge && b.countAll(buildType) < 2) ||
+       (buildType == BWAPI::UnitTypes::Protoss_Cybernetics_Core && b.countAll(buildType) < 2) ||
+       (b.armySupply >= 14.0 && ownDepots >= 2 && b.countAll(buildType) == 0 &&
+        (buildType == BWAPI::UnitTypes::Protoss_Citadel_of_Adun || buildType == BWAPI::UnitTypes::Protoss_Templar_Archives)) ||
        (buildType == BWAPI::UnitTypes::Protoss_Stargate && b.countAll(buildType) < 2) ||
        (buildType == BWAPI::UnitTypes::Protoss_Robotics_Facility && b.countAll(buildType) == 0) ||
        (buildType == BWAPI::UnitTypes::Protoss_Observatory && b.countAll(buildType) == 0));
@@ -192,7 +197,7 @@ void Executor::tick(Runtime& rt)
       needSupplyBuild ||
       demand_[ChBuild].label == "ensureGas" ||
       ownCombatProd < 3 ||
-      protossOpening || naturalDefense ||
+      firstForge || protossOpening || naturalDefense ||
       demand_[ChBuild].unit == BWAPI::UnitTypes::Terran_Bunker ||
       demand_[ChBuild].unit == BWAPI::UnitTypes::Terran_Comsat_Station ||
       turretNeedForBases;
@@ -244,10 +249,17 @@ void Executor::tick(Runtime& rt)
     }
   }
 
+  // Start the opening upgrades while saving for the Nexus. Already assigned
+  // builders keep their escrow in tryResearch, and supply/defense still win.
+  const auto upgrade = demand_[ChResearch].upgrade;
+  const bool openingUpgrade = hasDemand_[ChResearch] && !protectFirstTroops && !needSupplyBuild &&
+      !naturalDefense && (upgrade == BWAPI::UpgradeTypes::Singularity_Charge ||
+          (upgrade == BWAPI::UpgradeTypes::Protoss_Ground_Weapons && !b.hasUpgrade(upgrade)));
   if (!defending && !needUrgentSupply && !protectFirstTroops && hasDemand_[ChResearch])
   {
     const Demand& rd = demand_[ChResearch];
-    const bool reserveResearchM = (expandReserveM == 0) && (b.armySupply >= 14.0 || (self->minerals() - pendM) >= 220);
+    const bool reserveResearchM = openingUpgrade ||
+        (expandReserveM == 0 && (b.armySupply >= 14.0 || (self->minerals() - pendM) >= 220));
     if (rd.tech != BWAPI::TechTypes::None && rd.tech != BWAPI::TechTypes::Unknown)
     {
       if (self->gas() + 30 >= rd.tech.gasPrice())
@@ -298,7 +310,8 @@ void Executor::tick(Runtime& rt)
       const int cushion = (b.armySupply < 22.0) ? 120 : 60;
       if (self->minerals() - pendM < reqM + cushion) continue;
     }
-    if (!defending && ch == ChResearch && (expandReserveM > 0 || buildReserveM > 0 || buildReserveG > 0))
+    if (!defending && ch == ChResearch && !openingUpgrade &&
+        (expandReserveM > 0 || buildReserveM > 0 || buildReserveG > 0))
     {
       int reqM = 0, reqG = 0;
       const Demand& rd = demand_[ChResearch];
@@ -320,8 +333,14 @@ void Executor::tick(Runtime& rt)
       if (self->minerals() - pendM - expandReserveM - buildReserveM < reqM ||
           self->gas() - pendG - buildReserveG < reqG) continue;
     }
-    const int resM = (ch == ChTrain) ? trainReserveM : 0;
-    const int resG = (ch == ChTrain) ? trainReserveG : 0;
+    // Saving for a Nexus, tech building and upgrade at once can idle the
+    // first Nexus for minutes. Keep growing until the main has a mineral line.
+    // tryTrain still deducts every build already assigned to a Probe.
+    const bool growMain = ch == ChTrain && demand_[ch].unit == BWAPI::UnitTypes::Protoss_Probe &&
+        b.workers < 18 && b.countAll(BWAPI::UnitTypes::Protoss_Cybernetics_Core) > 0 &&
+        !needSupplyBuild && !needUrgentSupply && !defending && !naturalDefense;
+    const int resM = (ch == ChTrain && !growMain) ? trainReserveM : 0;
+    const int resG = (ch == ChTrain && !growMain) ? trainReserveG : 0;
     if (tryExecute(rt, demand_[ch], resM, resG))
     {
       hasDemand_[ch] = false;

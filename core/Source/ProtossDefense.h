@@ -52,7 +52,7 @@ inline bool local(const PlayerState& b, BWAPI::Position center, BWAPI::Position 
 struct Battery
 {
   std::vector<BWAPI::Position> pylons, cannons, unpowered;
-  int poweredPylons = 0, finishedCannons = 0;
+  int poweredPylons = 0, startedCannons = 0, finishedCannons = 0;
 
   Battery(const Runtime& rt, BWAPI::TilePosition base)
   {
@@ -76,9 +76,25 @@ struct Battery
     for (auto u : BWAPI::Broodwar->self()->getUnits())
       if (u && u->exists() && (u->getType() == Protoss_Pylon || u->getType() == Protoss_Photon_Cannon))
         add(u->getType(), u->getTilePosition(), u->isCompleted(), u->isPowered());
+    startedCannons = static_cast<int>(cannons.size());
     for (const auto& p : rt.pendingBuilds_) add(p.type, p.tile, false, false);
   }
 };
+
+// A main-base cannon cannot cover the natural. Count the first pair only
+// once placed, and let a mineral-rich single base or a blocked site recover.
+inline bool waitingForCannons(Runtime& rt)
+{
+  const auto base = natural(rt);
+  if (!base.isValid())
+  {
+    if (rt.countOwn(Protoss_Nexus, true) >= 2) return true;  // Probe still travelling.
+    return rt.bb().minerals < 600 && (rt.bb().seconds < 480 || !rt.bb().expansionSites.empty());
+  }
+  if (rt.bb().minerals >= 600 && (rt.isBuildLabelCoolingDown("naturalDefense:Protoss_Pylon") ||
+                                rt.isBuildLabelCoolingDown("naturalDefense:Protoss_Photon_Cannon"))) return false;
+  return Battery(rt, base).startedCannons < 2;
+}
 
 inline void schedule(Runtime& rt, DemandSet& ds)
 {
@@ -87,6 +103,9 @@ inline void schedule(Runtime& rt, DemandSet& ds)
   if (!base.isValid() || b.workers == 0) return;
   const auto& current = ds.slots[ChBuild];
   if (ds.filled[ChBuild] && (current.label == "ensureSupply" || current.label == "ensureGas")) return;
+  if (ds.filled[ChBuild] && b.threatLevel < 3 &&
+      ((current.unit == Protoss_Forge && !b.countAll(Protoss_Forge)) ||
+       (current.unit == Protoss_Gateway && rt.countOwn(Protoss_Gateway, true) < 4))) return;
 
   const Battery line(rt, base);
   const int count = static_cast<int>(line.cannons.size());

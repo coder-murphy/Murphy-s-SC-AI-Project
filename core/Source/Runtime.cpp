@@ -2878,13 +2878,14 @@ bool Runtime::evalCond(const Json& n)
   }
   if (t == "hasTech")
   {
+    const bool pending = n.get("includePending").asBool(false);
     const std::string& name = n.get("tech").asString();
     const BWAPI::TechType tech = BWAPI::TechType::getType(name);
     if (tech != BWAPI::TechTypes::Unknown && tech != BWAPI::TechTypes::None)
-      return bb_.hasTech(tech);
+      return bb_.hasTech(tech) || (pending && bb_.isResearchingTech(tech));
     const BWAPI::UpgradeType upg = BWAPI::UpgradeType::getType(name);
     if (upg != BWAPI::UpgradeTypes::Unknown && upg != BWAPI::UpgradeTypes::None)
-      return bb_.hasUpgrade(upg);
+      return bb_.hasUpgrade(upg) || (pending && bb_.isUpgradingUpgrade(upg));
     warnOnce("cond:tech:" + name, "unknown tech/upgrade in hasTech: " + name);
     return false;
   }
@@ -3264,6 +3265,9 @@ bool Runtime::evalLeaf(const Json& n, Demand& out)
     }
     const double count = n.has("count") ? evalExpr(n.get("count"), 1.0) : 1.0;
     if (static_cast<double>(countOwn(bt, true)) >= count) return false;
+    // Skip only this leaf while the natural powers up, so tech can still progress.
+    if (bt == BWAPI::UnitTypes::Protoss_Gateway && plan_.get("meta").get("name").asString() == "coop_protoss" &&
+        countOwn(bt, true) == 4 && protossDefense::waitingForCannons(*this)) return false;
     if (!canBuildStructure(bt)) return false;
     out = Demand();
     out.kind = DemandKind::BuildStructure;
