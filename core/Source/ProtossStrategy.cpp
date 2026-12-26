@@ -12,20 +12,26 @@ namespace scai
 using namespace placement;
 
 ProtossStrategy::ProtossStrategy()
-  : lastStormFrame_(-100000),
+  : lastMergeFrame_(-100000),
+    lastStormFrame_(-100000),
     lastObserverOrderFrame_(-100000)
 {
 }
 
 void ProtossStrategy::reset()
 {
+  probeWatch_.clear();
+  rescueShuttleId_ = -1;
+  rescueSince_ = 0;
+  pickedUp_ = false;
+  lastMergeFrame_ = -100000;
   lastStormFrame_ = -100000;
   lastObserverOrderFrame_ = -100000;
 }
 
 int ProtossStrategy::maxConcurrentSupplyProviders(const Runtime& rt) const
 {
-  return (rt.bb().supplyTotal >= 60.0) ? 2 : 1;
+  return (rt.bb().supplyTotal >= 60.0 || rt.bb().countDone(BWAPI::UnitTypes::Protoss_Gateway) >= 4) ? 2 : 1;
 }
 
 bool ProtossStrategy::isSpecialTrainType(BWAPI::UnitType type) const
@@ -34,10 +40,17 @@ bool ProtossStrategy::isSpecialTrainType(BWAPI::UnitType type) const
          type == BWAPI::UnitTypes::Protoss_Dark_Archon;
 }
 
+static bool isMerging(BWAPI::Unit u)
+{
+  const BWAPI::Order ord = u->getOrder();
+  return ord == BWAPI::Orders::ArchonWarp || ord == BWAPI::Orders::DarkArchonMeld ||
+         ord == BWAPI::Orders::CompletingArchonSummon;
+}
+
 bool ProtossStrategy::hasIdleSpecialProducer(const Runtime& rt, BWAPI::UnitType type) const
 {
-  (void)rt;
-  if (!isSpecialTrainType(type)) return false;
+  // Keep the shared train channel available while the pair moves together.
+  if (!isSpecialTrainType(type) || rt.bb().frame - lastMergeFrame_ < 5 * 24) return false;
   BWAPI::Player self = BWAPI::Broodwar->self();
   if (!self) return false;
   const BWAPI::UnitType producer = type.whatBuilds().first;
@@ -45,8 +58,7 @@ bool ProtossStrategy::hasIdleSpecialProducer(const Runtime& rt, BWAPI::UnitType 
   for (auto& u : self->getUnits())
   {
     if (!u || !u->exists() || u->getType() != producer || !u->isCompleted()) continue;
-    const BWAPI::Order ord = u->getOrder();
-    if (ord == BWAPI::Orders::ArchonWarp || ord == BWAPI::Orders::DarkArchonMeld) continue;
+    if (isMerging(u)) continue;
     if (++ready >= 2) return true;
   }
   return false;
@@ -67,13 +79,13 @@ bool ProtossStrategy::tryTrainSpecial(Runtime& rt, const Demand& d, int reserveM
   for (auto& u : self->getUnits())
   {
     if (!u || !u->exists() || u->getType() != producer || !u->isCompleted()) continue;
-    const BWAPI::Order ord = u->getOrder();
-    if (ord == BWAPI::Orders::ArchonWarp || ord == BWAPI::Orders::DarkArchonMeld) continue;
+    if (isMerging(u)) continue;
     if (!first) { first = u; continue; }
     const BWAPI::TechType mergeTech = (type == BWAPI::UnitTypes::Protoss_Archon)
                                         ? BWAPI::TechTypes::Archon_Warp
                                         : BWAPI::TechTypes::Dark_Archon_Meld;
     if (!rt.allowAction(ApmPriority::Critical)) return false;
+    lastMergeFrame_ = rt.bb().frame;
     if (first->useTech(mergeTech, u))
     {
       rt.commitAction();
@@ -85,225 +97,366 @@ bool ProtossStrategy::tryTrainSpecial(Runtime& rt, const Demand& d, int reserveM
   return false;
 }
 
-// Pylon-power-aware Protoss building placement:
-//   - Pylons prefer open buildable ground spaced ~5-7 tiles from existing Pylons so each
-//     Pylon powers a spacious grid for Gateways and tech buildings.
-//   - Powered buildings (requiresPsi) search around all completed Pylons and pre-filter with
-//     BWAPI::Broodwar->hasPower(), keeping walkways so Dragoons/Reavers do not jam.
+namespace
+{
+using namespace BWAPI::UnitTypes;
+
+struct Plot
+{
+  int left, top, right, bottom;
+  BWAPI::UnitType type;
+  bool ours;
+
+  Plot(int x, int y, BWAPI::UnitType t, bool own = true)
+    : left(x), top(y), right(x + t.tileWidth()), bottom(y + t.tileHeight()), type(t), ours(own) {}
+
+  bool overlaps(const Plot& b, int pad = 0) const
+  {
+    return rectsOverlap(left - pad, top - pad, right + pad, bottom + pad, b.left, b.top, b.right, b.bottom);
+  }
+  bool sharesEdge(const Plot& b) const
+  {
+    return ((left == b.right || right == b.left) && top < b.bottom && b.top < bottom) ||
+           ((top == b.bottom || bottom == b.top) && left < b.right && b.left < right);
+  }
+  bool groundProducer() const { return type == Protoss_Gateway || type == Protoss_Robotics_Facility; }
+  bool production() const { return groundProducer() || type == Protoss_Stargate; }
+  bool research() const { return type.requiresPsi() && !production() && type != Protoss_Photon_Cannon; }
+};
+
+// Include walking builders' reservations. A fifth building starts a new block,
+// and a site joining two groups must respect the limit for the combined group.
+bool productionFit(const Plot& site, const std::vector<Plot>& buildings, double& score)
+{
+  const int w = site.type.tileWidth(), h = site.type.tileHeight();
+  const Plot* group[4] = { &site };
+  int n = 1;
+  int x0 = site.left, x1 = x0, y0 = site.top, y1 = y0;
+  for (int i = 0; i < n; ++i)
+  {
+    for (const auto& b : buildings)
+    {
+      if (!b.ours || b.type != site.type || !group[i]->sharesEdge(b)) continue;
+      if (std::find(group, group + n, &b) != group + n) continue;
+      if (n == 4 || (b.left - site.left) % w || (b.top - site.top) % h) return false;
+      group[n++] = &b;
+      x0 = std::min(x0, b.left); x1 = std::max(x1, b.left);
+      y0 = std::min(y0, b.top);  y1 = std::max(y1, b.top);
+    }
+  }
+  if (n == 1) return true;
+  const bool twoDimensional = x0 != x1 && y0 != y1;
+  if (twoDimensional && (x1 - x0 > w || y1 - y0 > h)) return false;
+  score -= 18.0 + n * 2.0 + (twoDimensional ? 7.0 : 0.0);
+  return true;
+}
+
+// An outlet may be on any side of a 2x2 block. Do not count a thin seam
+// between adjacent building sprites as a route for ground units.
+bool hasOutlet(const Plot& producer, const Plot& site, const std::vector<Plot>& buildings, int mw, int mh)
+{
+  auto clear = [&](int x, int y)
+  {
+    auto hits = [&](const Plot& b) {
+      return rectsOverlap(x, y, x + 2, y + 2, b.left, b.top, b.right, b.bottom);
+    };
+    if (hits(site)) return false;
+    for (const auto& b : buildings)
+      if (hits(b)) return false;
+    return isTileFullyWalkable(x, y, mw, mh) && isTileFullyWalkable(x + 1, y, mw, mh) &&
+           isTileFullyWalkable(x, y + 1, mw, mh) && isTileFullyWalkable(x + 1, y + 1, mw, mh);
+  };
+  for (int x = producer.left; x + 2 <= producer.right; ++x)
+    if (clear(x, producer.bottom) || clear(x, producer.top - 2)) return true;
+  for (int y = producer.top; y + 2 <= producer.bottom; ++y)
+    if (clear(producer.right, y) || clear(producer.left - 2, y)) return true;
+  return false;
+}
+}  // namespace
+
+// Score compact layouts before falling back to isolated sites. The executor
+// tries each completed Nexus, so keep every search and its mining lanes local.
 BWAPI::TilePosition ProtossStrategy::findBuildTile(const Runtime& rt, const BWAPI::TilePosition& base, BWAPI::UnitType type)
 {
-  if (!base.isValid()) return BWAPI::TilePositions::None;
   BWAPI::Player self = BWAPI::Broodwar->self();
-  if (!self) return BWAPI::TilePositions::None;
-
-  const int w = type.tileWidth();
-  const int h = type.tileHeight();
-  const int mw = BWAPI::Broodwar->mapWidth();
-  const int mh = BWAPI::Broodwar->mapHeight();
+  if (!self || !base.isValid()) return BWAPI::TilePositions::None;
+  const int mw = BWAPI::Broodwar->mapWidth(), mh = BWAPI::Broodwar->mapHeight();
+  const int w = type.tileWidth(), h = type.tileHeight();
   const int baseLevel = BWAPI::Broodwar->getGroundHeight(base) / 2;
-  const BWAPI::Position basePos = baseCenter(base);
-  const double bcx = base.x + 2.0;
-  const double bcy = base.y + 1.5;
-
-  const bool isPylon = (type == BWAPI::UnitTypes::Protoss_Pylon);
+  const auto basePos = baseCenter(base);
+  const bool isPylon = type == Protoss_Pylon;
   const bool needsPsi = type.requiresPsi();
+  const bool production = Plot(0, 0, type).production();
+  const bool research = Plot(0, 0, type).research();
 
-  // Collect local resources for mineral-lane protection.
-  struct ResBox { int x0, y0, x1, y1; double cx, cy; };
-  std::vector<ResBox> localRes;
-  double msx = 0.0, msy = 0.0;
-  int mCount = 0;
-  const PlayerState& st = rt.bb();
-  for (size_t i = 0; i < st.mineralSpots.size(); ++i)
-  {
-    const BWAPI::TilePosition& mt = st.mineralSpots[i].tile;
-    if (!mt.isValid() || tileDist(mt, base) > 14.0) continue;
-    ResBox rb;
-    rb.x0 = mt.x; rb.y0 = mt.y; rb.x1 = mt.x + 2; rb.y1 = mt.y + 1;
-    rb.cx = mt.x + 1.0; rb.cy = mt.y + 0.5;
-    localRes.push_back(rb);
-    msx += rb.cx;
-    msy += rb.cy;
-    ++mCount;
-  }
-
-  double ux = 0.0, uy = 0.0;
-  bool hasAwayDir = false;
-  if (mCount > 0)
-  {
-    const double vx = bcx - msx / mCount;
-    const double vy = bcy - msy / mCount;
-    const double vl = std::sqrt(vx * vx + vy * vy);
-    if (vl > 1.0) { ux = vx / vl; uy = vy / vl; hasAwayDir = true; }
-  }
-
-  // Collect existing buildings and Pylon positions.
-  struct BldgBox { int x0, y0, x1, y1; };
-  std::vector<BldgBox> localBuildings;
+  std::vector<Plot> buildings;
   std::vector<BWAPI::TilePosition> pylons;
-  for (auto& u : BWAPI::Broodwar->getAllUnits())
+  std::vector<BWAPI::TilePosition> depots;
+  auto remember = [&](BWAPI::TilePosition t, BWAPI::UnitType ut, bool ours, bool done)
   {
-    if (!u || !u->exists()) continue;
-    const BWAPI::UnitType ut = u->getType();
-    if (!ut.isBuilding() || ut.isResourceContainer()) continue;
-    const BWAPI::TilePosition tp = u->getTilePosition();
-    if (!tp.isValid()) continue;
-    localBuildings.push_back(BldgBox{ tp.x, tp.y, tp.x + ut.tileWidth(), tp.y + ut.tileHeight() });
-    if (ut == BWAPI::UnitTypes::Protoss_Pylon && u->getPlayer() == self && u->isCompleted())
-      pylons.push_back(tp);
-  }
-  for (size_t i = 0; i < rt.pendingBuilds_.size(); ++i)
-  {
-    const Runtime::PendingBuild& pb = rt.pendingBuilds_[i];
-    if (!pb.tile.isValid()) continue;
-    localBuildings.push_back(BldgBox{ pb.tile.x, pb.tile.y, pb.tile.x + pb.type.tileWidth(), pb.tile.y + pb.type.tileHeight() });
-    if (isPylon && pb.type == BWAPI::UnitTypes::Protoss_Pylon) pylons.push_back(pb.tile);
-  }
-
-  // Build search centers: for powered buildings, search around all completed Pylons;
-  // for Pylons / Nexus, search around the main base.
-  std::vector<BWAPI::TilePosition> centers;
-  if (needsPsi && !pylons.empty())
-  {
-    centers = pylons;
-    std::sort(centers.begin(), centers.end(), [&](const BWAPI::TilePosition& a, const BWAPI::TilePosition& b)
-    {
-      return tileDist(a, base) < tileDist(b, base);
-    });
-  }
-  else
-  {
-    centers.push_back(base);
-  }
-
-  struct Cand { BWAPI::TilePosition tp; double score; };
-  std::vector<Cand> cands;
-  cands.reserve(512);
-
-  const int R = needsPsi ? 8 : 18;
-  for (size_t ci = 0; ci < centers.size(); ++ci)
-  {
-    const BWAPI::TilePosition& cen = centers[ci];
-    for (int dy = -R; dy <= R; ++dy)
-    {
-      for (int dx = -R; dx <= R; ++dx)
-      {
-        const int tx = cen.x + dx;
-        const int ty = cen.y + dy;
-        if (tx < 2 || ty < 2 || tx + w + 1 >= mw || ty + h + 1 >= mh) continue;
-        if (!BWAPI::Broodwar->isBuildable(tx, ty, true)) continue;
-        if (needsPsi && !BWAPI::Broodwar->hasPower(tx, ty, type)) continue;
-
-        const double cx = tx + w * 0.5;
-        const double cy = ty + h * 0.5;
-        const double db = std::sqrt((cx - bcx) * (cx - bcx) + (cy - bcy) * (cy - bcy));
-        if (db < 3.5) continue;
-
-        double score = db;
-        if (hasAwayDir)
-        {
-          const double proj = (cx - bcx) * ux + (cy - bcy) * uy;
-          if (proj >= 0.0) score -= std::min(proj, 10.0) * 0.30;
-          else score += (-proj) * 1.4;
-        }
-
-        if (isPylon)
-        {
-          // Space Pylons ~5-7 tiles apart to cover maximum buildable area cleanly.
-          double minPylonD = 1e9;
-          for (size_t pi = 0; pi < pylons.size(); ++pi)
-          {
-            const double dp = tileDist(BWAPI::TilePosition(tx, ty), pylons[pi]);
-            if (dp < minPylonD) minPylonD = dp;
-          }
-          if (minPylonD < 4.5) score += (4.5 - minPylonD) * 4.0;
-          else if (minPylonD >= 5.0 && minPylonD <= 8.0) score -= 3.5;
-
-          // Reward open buildable tiles around the Pylon so powered buildings can fit.
-          int openTiles = 0;
-          for (int oy = -4; oy <= 4; oy += 2)
-            for (int ox = -4; ox <= 4; ox += 2)
-              if (tx + ox >= 2 && ty + oy >= 2 && tx + ox < mw - 2 && ty + oy < mh - 2 &&
-                  BWAPI::Broodwar->isBuildable(tx + ox, ty + oy, true))
-                ++openTiles;
-          score -= openTiles * 0.25;
-        }
-
-        cands.push_back(Cand{ BWAPI::TilePosition(tx, ty), score });
-      }
-    }
-  }
-  std::sort(cands.begin(), cands.end(), [](const Cand& a, const Cand& b) { return a.score < b.score; });
-
-  struct Tier { int bldgPad; int ccPad; int cliffPad; int resPad; bool sameHeight; };
-  static const Tier kTiers[3] = {
-    { 2, 2, 1, 2, true  },
-    { 1, 1, 1, 1, true  },
-    { 1, 1, 0, 1, false }
+    if (!t.isValid()) return;
+    if (ours && ut.isResourceDepot()) depots.push_back(t);
+    if (ours && ut == Protoss_Pylon && (done || isPylon)) pylons.push_back(t);
+    if (std::abs(t.x - base.x) <= 30 && std::abs(t.y - base.y) <= 30)
+      buildings.emplace_back(t.x, t.y, ut, ours);
   };
-
-  for (int ti = 0; ti < 3; ++ti)
+  for (auto u : BWAPI::Broodwar->getAllUnits())
   {
-    const Tier& tr = kTiers[ti];
-    for (size_t i = 0; i < cands.size(); ++i)
+    if (!u || !u->exists() || u->isFlying()) continue;
+    const auto ut = u->getType();
+    if (ut.isBuilding() || ut.isResourceContainer())
+      remember(u->getTilePosition(), ut, u->getPlayer() == self, u->isCompleted());
+  }
+  for (const auto& pb : rt.pendingBuilds_)
+    remember(pb.tile, pb.type, true, false);
+  if (needsPsi && pylons.empty()) return BWAPI::TilePositions::None;
+
+  struct Lane { double x0, y0, x1, y1; };
+  std::vector<Lane> lanes;
+  for (const auto& dp : depots)
+  {
+    for (const auto& m : rt.bb().mineralSpots)
+      if (m.tile.isValid() && tileDist(m.tile, dp) <= 14.0)
+        lanes.push_back({dp.x + 2.0, dp.y + 1.5, m.tile.x + 1.0, m.tile.y + 0.5});
+    for (const auto& b : buildings)
+      if ((b.type.isRefinery() || b.type == Resource_Vespene_Geyser) &&
+          tileDist({b.left, b.top}, dp) <= 12.0)
+        lanes.push_back({dp.x + 2.0, dp.y + 1.5, b.left + 2.0, b.top + 1.0});
+  }
+
+  // A first or coverage Pylon needs free ground around it. Other supply
+  // Pylons can occupy a leftover 2x2 corner beside a building or cliff.
+  const bool spreadPower = isPylon && (rt.bb().supplyLeft > 10 ||
+      std::none_of(pylons.begin(), pylons.end(), [&](const BWAPI::TilePosition& p) { return tileDist(p, base) <= 14.0; }));
+  struct Candidate { BWAPI::TilePosition tile; double score; };
+  std::vector<Candidate> candidates;
+  const int radius = needsPsi ? 22 : 18;
+  const int side = radius * 2 + 1;
+  std::vector<bool> slots(side * side, false);
+  auto index = [&](int x, int y) { return (y - base.y + radius) * side + x - base.x + radius; };
+  for (int y = base.y - radius; y <= base.y + radius; ++y)
+  {
+    for (int x = base.x - radius; x <= base.x + radius; ++x)
     {
-      const BWAPI::TilePosition& t = cands[i].tp;
-      const int x0 = t.x, y0 = t.y, x1 = x0 + w, y1 = y0 + h;
-
-      const int fpLevel = BWAPI::Broodwar->getGroundHeight(x0, y0) / 2;
-      if (tr.sameHeight && fpLevel != baseLevel) continue;
-
-      if (rectsOverlap(base.x - tr.ccPad, base.y - tr.ccPad, base.x + 4 + tr.ccPad, base.y + 3 + tr.ccPad, x0, y0, x1, y1))
-        continue;
-
-      bool bad = false;
-      for (size_t k = 0; k < localBuildings.size(); ++k)
+      if (x < 2 || y < 2 || x + w + 1 >= mw || y + h + 1 >= mh) continue;
+      if (needsPsi && !BWAPI::Broodwar->hasPower(x, y, type)) continue;
+      if (!BWAPI::Broodwar->isBuildable(x, y, true)) continue;
+      const Plot site(x, y, type);
+      const double cx = x + w * 0.5, cy = y + h * 0.5;
+      double score = tileDist({x, y}, base);
+      if (BWAPI::Broodwar->getGroundHeight(x, y) / 2 != baseLevel) score += 12.0;
+      bool blocked = false;
+      int edges = 0;
+      bool techNeighbor = false;
+      for (const auto& b : buildings)
       {
-        const BldgBox& rc = localBuildings[k];
-        if (rectsOverlap(rc.x0 - tr.bldgPad, rc.y0 - tr.bldgPad, rc.x1 + tr.bldgPad, rc.y1 + tr.bldgPad, x0, y0, x1, y1))
-        {
-          bad = true;
-          break;
-        }
+        const bool clearLane = b.type.isResourceDepot() || b.type.isResourceContainer() || b.type.isRefinery();
+        if (site.overlaps(b, clearLane ? 1 : 0)) { blocked = true; break; }
+        if (!b.ours || !site.sharesEdge(b)) continue;
+        ++edges;
+        if (b.research()) techNeighbor = true;
+        if (production && b.type != type) score += 4.0;
       }
-      if (bad) continue;
+      if (blocked) continue;
+      for (const auto& lane : lanes)
+        if (pointNearSegment(cx, cy, lane.x0, lane.y0, lane.x1, lane.y1, 2.2)) { blocked = true; break; }
+      if (blocked) continue;
 
-      const double cx = x0 + w * 0.5;
-      const double cy = y0 + h * 0.5;
-      for (size_t k = 0; k < localRes.size(); ++k)
+      if (production && !productionFit(site, buildings, score)) continue;
+      if (research || (isPylon && !spreadPower))
       {
-        const ResBox& rb = localRes[k];
-        if (rectsOverlap(rb.x0 - tr.resPad, rb.y0 - tr.resPad, rb.x1 + tr.resPad, rb.y1 + tr.resPad, x0, y0, x1, y1))
-        {
-          bad = true;
-          break;
-        }
-        if (pointNearSegment(cx, cy, bcx, bcy, rb.cx, rb.cy, 2.2))
-        {
-          bad = true;
-          break;
-        }
+        // Prefer full edges and corners to consuming a fresh production plot.
+        if (!BWAPI::Broodwar->isBuildable(x - 1, y, false)) ++edges;
+        if (!BWAPI::Broodwar->isBuildable(x + w, y, false)) ++edges;
+        if (!BWAPI::Broodwar->isBuildable(x, y - 1, false)) ++edges;
+        if (!BWAPI::Broodwar->isBuildable(x, y + h, false)) ++edges;
+        score -= 4.0 * std::min(edges, 2);
+        if (research && techNeighbor) score -= 8.0;
       }
-      if (bad) continue;
-
-      if (tr.cliffPad > 0)
+      if (isPylon)
       {
-        for (int py = y0 - tr.cliffPad; py < y1 + tr.cliffPad && !bad; ++py)
-        {
-          for (int px = x0 - tr.cliffPad; px < x1 + tr.cliffPad; ++px)
-          {
-            if (!isTileFullyWalkable(px, py, mw, mh)) { bad = true; break; }
-          }
-        }
-        if (bad) continue;
+        double nearest = 1e9;
+        for (const auto& p : pylons) nearest = std::min(nearest, tileDist({x, y}, p));
+        if (nearest < 6.0) score += (6.0 - nearest) * (spreadPower ? 4.0 : 1.2);
+        if (spreadPower)
+          for (int dy = -4; dy <= 4; dy += 2)
+            for (int dx = -4; dx <= 4; dx += 2)
+              if (x + dx > 0 && y + dy > 0 && x + dx < mw && y + dy < mh &&
+                  BWAPI::Broodwar->isBuildable(x + dx, y + dy, true)) score -= 0.45;
       }
-
-      if (!placementReady(rt, t, type, false)) continue;
-      if (!BWAPI::Broodwar->hasPath(basePos, tileToCenter(t, w, h))) continue;
-      return t;
+      candidates.push_back({{x, y}, score});
+      if (production) slots[index(x, y)] = true;
     }
+  }
+
+  // Start a new group where the remaining three footprints also fit in power.
+  // A partial row/column is still usable on narrow terrain.
+  if (production)
+  {
+    auto available = [&](int x, int y) {
+      return std::abs(x - base.x) <= radius && std::abs(y - base.y) <= radius && slots[index(x, y)];
+    };
+    for (auto& c : candidates)
+    {
+      const int x = c.tile.x, y = c.tile.y;
+      int bonus = 0;
+      for (int dx : {-w, w})
+        for (int dy : {-h, h})
+        {
+          const bool across = available(x + dx, y), along = available(x, y + dy);
+          if (across || along) bonus = std::max(bonus, 2);
+          if (across && along && available(x + dx, y + dy)) bonus = 6;
+        }
+      c.score -= bonus;
+    }
+  }
+  std::sort(candidates.begin(), candidates.end(), [](const Candidate& a, const Candidate& b) { return a.score < b.score; });
+  for (const auto& c : candidates)
+  {
+    if (!placementReady(rt, c.tile, type, false)) continue;
+    if (!BWAPI::Broodwar->hasPath(basePos, tileToCenter(c.tile, w, h))) continue;
+    const Plot site(c.tile.x, c.tile.y, type);
+    if (site.groundProducer() && !hasOutlet(site, site, buildings, mw, mh)) continue;
+    bool closesExit = false;
+    for (const auto& b : buildings)
+    {
+      if (b.ours && b.groundProducer() && site.overlaps(b, 2) && !hasOutlet(b, site, buildings, mw, mh))
+      {
+        closesExit = true;
+        break;
+      }
+    }
+    if (!closesExit) return c.tile;
   }
   return BWAPI::TilePositions::None;
+}
+
+// BWAPI hasPath only checks terrain. Flood the local walk grid using the actual
+// collision boxes, since Probes can pass through some gaps between flush buildings.
+static bool probeBoxedIn(BWAPI::Unit probe)
+{
+  constexpr int r = 20, n = 2 * r + 1;
+  const auto pos = probe->getPosition();
+  const auto type = probe->getType();
+  bool blocked[n][n] = {};
+  bool nearBuilding = false;
+  for (auto b : probe->getUnitsInRadius(7 * 32))
+  {
+    if (!b || !b->exists() || !b->getType().isBuilding() || b->isFlying()) continue;
+    if (b->getPlayer() == probe->getPlayer()) nearBuilding = true;
+    for (int y = 0; y < n; ++y)
+    {
+      const int py = pos.y + (y - r) * 8;
+      if (py < b->getTop() - type.dimensionDown() || py > b->getBottom() + type.dimensionUp()) continue;
+      for (int x = 0; x < n; ++x)
+      {
+        const int px = pos.x + (x - r) * 8;
+        if (px >= b->getLeft() - type.dimensionRight() && px <= b->getRight() + type.dimensionLeft())
+          blocked[y][x] = true;
+      }
+    }
+  }
+  if (!nearBuilding) return false;
+  const BWAPI::WalkPosition origin(pos);
+  std::vector<int> cells{r * n + r};
+  blocked[r][r] = true;
+  for (size_t i = 0; i < cells.size(); ++i)
+  {
+    const int c = cells[i];
+    if (c % n == 0 || c % n == n - 1 || c / n == 0 || c / n == n - 1) return false;
+    for (int next : {c - 1, c + 1, c - n, c + n})
+    {
+      const int x = next % n, y = next / n;
+      if (blocked[y][x]) continue;
+      blocked[y][x] = true;
+      if (BWAPI::Broodwar->isWalkable(origin.x + x - r, origin.y + y - r)) cells.push_back(next);
+    }
+  }
+  return true;
+}
+
+void ProtossStrategy::maintainBase(Runtime& rt)
+{
+  const int frame = BWAPI::Broodwar->getFrameCount();
+  const auto self = BWAPI::Broodwar->self();
+  if (!self || frame % 24 != 0) return;
+
+  if (rt.rescueProbeId_ >= 0)
+  {
+    const auto probe = BWAPI::Broodwar->getUnit(rt.rescueProbeId_);
+    const auto shuttle = BWAPI::Broodwar->getUnit(rescueShuttleId_);
+    if (probe && probe->exists() && shuttle && shuttle->exists() &&
+        probe->getPlayer() == self && shuttle->getPlayer() == self)
+    {
+      if (probe->getTransport() == shuttle)
+      {
+        pickedUp_ = true;
+        // Prefer a proven working mineral lane, falling back to open ground near a Nexus.
+        BWAPI::Position drop = BWAPI::Positions::None;
+        for (auto u : self->getUnits())
+        {
+          if (!u || !u->exists() || u->getType() != BWAPI::UnitTypes::Protoss_Probe ||
+              (u->getOrder() != BWAPI::Orders::MiningMinerals && u->getOrder() != BWAPI::Orders::ReturnMinerals)) continue;
+          const auto p = u->getPosition();
+          if (!drop.isValid() || shuttle->getDistance(p) < shuttle->getDistance(drop)) drop = p;
+        }
+        if (!drop.isValid())
+        {
+          for (const auto& depot : rt.bb().ownDepotPos)
+            for (int dy = -3; dy <= 3 && !drop.isValid(); ++dy)
+              for (int dx = -3; dx <= 3 && !drop.isValid(); ++dx)
+              {
+                const auto t = BWAPI::TilePosition(depot) + BWAPI::TilePosition(dx, dy);
+                if (t.isValid() && BWAPI::Broodwar->isBuildable(t, true)) drop = tileToCenter(t, 1, 1);
+              }
+        }
+        const bool timedOut = frame - rescueSince_ >= 30 * 24;
+        if (!timedOut && shuttle->getOrder() == BWAPI::Orders::MoveUnload) return;
+        if (!rt.allowAction(ApmPriority::Standard)) return;
+        if ((timedOut && shuttle->unload(probe)) || (drop.isValid() && shuttle->unloadAll(drop))) rt.commitAction();
+        // A command may fail on occupied ground. Keep the reservation until the Probe is out.
+        return;
+      }
+      else if (!pickedUp_ && frame - rescueSince_ < 15 * 24) return;
+    }
+    rt.rescueProbeId_ = rescueShuttleId_ = -1;
+    return;
+  }
+
+  BWAPI::Unit shuttle = nullptr;
+  for (auto u : self->getUnits())
+    if (u && u->exists() && u->isCompleted() && u->getType() == BWAPI::UnitTypes::Protoss_Shuttle &&
+        u->isIdle() && u->getLoadedUnits().empty()) { shuttle = u; break; }
+  if (!shuttle) { probeWatch_.clear(); return; }
+
+  std::map<int, ProbeWatch> previous;
+  previous.swap(probeWatch_);
+  for (auto u : self->getUnits())
+  {
+    if (!u || !u->exists() || u->getType() != BWAPI::UnitTypes::Protoss_Probe || !u->isCompleted() ||
+        u->isLoaded() || u->isConstructing() || u->isCarryingMinerals() || u->isCarryingGas() ||
+        isWorkerReserved(rt, u->getID())) continue;
+    const auto order = u->getOrder();
+    if (!u->isIdle() && order != BWAPI::Orders::Move && order != BWAPI::Orders::MoveToMinerals) continue;
+    const auto pos = u->getPosition();
+    const int id = u->getID();
+    const auto it = previous.find(id);
+    const auto sample = it != previous.end() && pos.getDistance(it->second.position) <= 16
+                        ? it->second : ProbeWatch{pos, frame};
+    probeWatch_[id] = sample;
+    if (frame - sample.since < 5 * 24 || !probeBoxedIn(u)) continue;
+    if (rt.allowAction(ApmPriority::Standard) && shuttle->load(u))
+    {
+      rt.commitAction();
+      rt.rescueProbeId_ = id;
+      rescueShuttleId_ = shuttle->getID();
+      rescueSince_ = frame;
+      pickedUp_ = false;
+      probeWatch_.clear();
+      rt.recordEvent("cmd: Shuttle rescue Probe " + std::to_string(id));
+      return;
+    }
+  }
 }
 
 void ProtossStrategy::microSpecialUnits(Runtime& rt)
@@ -338,7 +491,7 @@ void ProtossStrategy::microSpecialUnits(Runtime& rt)
         rt.commitAction();
       continue;
     }
-    if (hasStorm && t == BWAPI::UnitTypes::Protoss_High_Templar &&
+    if (hasStorm && t == BWAPI::UnitTypes::Protoss_High_Templar && !isMerging(u) &&
         u->getEnergy() >= 75 && frame - lastStormFrame_ >= 48)
     {
       // Find an enemy cluster of >= 3 non-building units within cast range (9 tiles).

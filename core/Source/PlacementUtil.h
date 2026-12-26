@@ -101,6 +101,7 @@ inline bool pointNearSegment(double px, double py, double ax, double ay, double 
 
 inline bool isWorkerReserved(const Runtime& rt, int workerId)
 {
+  if (workerId == rt.rescueProbeId_) return true;
   for (size_t i = 0; i < rt.pendingBuilds_.size(); ++i)
   {
     if (rt.pendingBuilds_[i].workerId == workerId) return true;

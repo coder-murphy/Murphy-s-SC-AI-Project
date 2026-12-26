@@ -2,11 +2,13 @@
 
 #include "IRaceStrategy.h"
 
+#include <map>
+
 namespace scai
 {
 // Protoss race-specialized strategy:
-//   - Pylon-power-aware placement (Pylons seek open power space; powered buildings search
-//     around all completed Pylons with Dragoon-safe walkways).
+//   - Compact production blocks, corner infill and ground-unit outlets.
+//   - Rescue of stranded Probes with a Shuttle.
 //   - Archon / Dark Archon 2-Templar merge production.
 //   - Unit micro: Carrier Interceptor & Reaver Scarab auto-ammo, Observer mobile detection,
 //     High Templar auto Psionic Storm on enemy clusters.
@@ -16,7 +18,7 @@ public:
   ProtossStrategy();
 
   const char* raceName() const override { return "protoss"; }
-  const char* aiName() const override { return "GPT Thuban"; }
+  const char* aiName() const override { return "GPT Thuban v1.0"; }
   void reset() override;
 
   int countEquivalentUnits(const PlayerState& st, BWAPI::UnitType type, bool includePending) const override { (void)st; (void)type; (void)includePending; return 0; }
@@ -31,10 +33,16 @@ public:
   bool tryTrainSpecial(Runtime& rt, const Demand& d, int reserveM, int reserveG) override;
 
   BWAPI::TilePosition findBuildTile(const Runtime& rt, const BWAPI::TilePosition& base, BWAPI::UnitType type) override;
-  void maintainBase(Runtime& rt) override { (void)rt; }
+  void maintainBase(Runtime& rt) override;
   void microSpecialUnits(Runtime& rt) override;
 
 private:
+  struct ProbeWatch { BWAPI::Position position; int since; };
+  std::map<int, ProbeWatch> probeWatch_;
+  int rescueShuttleId_ = -1;
+  int rescueSince_ = 0;
+  bool pickedUp_ = false;
+  int lastMergeFrame_;
   int lastStormFrame_;
   int lastObserverOrderFrame_;
 };

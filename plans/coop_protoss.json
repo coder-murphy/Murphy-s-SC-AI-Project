@@ -2,8 +2,8 @@
   "$schema": "../contract/plan.schema.json",
   "meta": {
     "name": "coop_protoss",
-    "title": "GPT Thuban · 右枢｜神族双兵营龙骑，三矿闪电白球",
-    "description": "狂热者掩护龙骑开二矿，侦测器随军反隐。双矿提速、升攻防、出电兵研究心灵风暴，三矿八兵营补执政官。遇空袭加光子炮和龙骑，敌空军成群时增援海盗船。",
+    "title": "GPT Thuban v1.0 · 右枢｜五兵营龙骑，双机场海盗船",
+    "description": "双兵营开局，余矿到 400、达到 18 农民或二矿动工就补到五兵营。单机械台出 3 架侦测器，首架侦测器后留 1 架运输机营救被困探机。双机场常备 4 艘海盗船，敌方空军成群时增至 6 艘。双矿研究闪电和提速，三矿八兵营补执政官。",
     "version": 1,
     "race": "Protoss",
     "evalEveryFrames": 12
@@ -110,6 +110,7 @@
     "children": [
       { "type": "ensureSupply", "buffer": 2 },
       { "type": "ensureSupply", "buffer": 5, "when": { "type": "supplyUsedAtLeast", "value": 20 } },
+      { "type": "ensureSupply", "buffer": 10, "when": { "type": "ownCountAtLeast", "unit": "Protoss_Gateway", "value": 4, "includePending": false } },
       { "type": "ensureSupply", "buffer": 10, "when": { "type": "supplyUsedAtLeast", "value": 60 } },
       { "type": "trainWorker", "target": 8 },
       {
@@ -161,6 +162,30 @@
       },
       {
         "type": "if",
+        "cond": { "type": "ownCountAtLeast", "unit": "Protoss_Gateway", "value": 2, "includePending": true },
+        "then": [
+          {
+            "type": "cooldown", "seconds": 15,
+            "children": [
+              { "type": "ensureGas", "refineries": 2, "workers": 3, "when": { "type": "workersAtLeast", "value": 16 } }
+            ]
+          },
+          {
+            "type": "buildBuilding", "building": "Protoss_Gateway", "count": 5,
+            "when": {
+              "type": "any",
+              "conds": [
+                { "type": "mineralsAtLeast", "value": 400 },
+                { "type": "workersAtLeast", "value": 18 },
+                { "type": "ownCountAtLeast", "unit": "Protoss_Nexus", "value": 2, "includePending": true },
+                { "type": "ownCountAtLeast", "unit": "Protoss_Gateway", "value": 3, "includePending": true }
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "type": "if",
         "cond": { "type": "enemyAirSupplyAtLeast", "value": 2 },
         "then": [
           { "type": "trainUnit", "unit": "Protoss_Dragoon", "count": 4, "when": { "type": "gasAtLeast", "value": 50 } },
@@ -176,8 +201,8 @@
               ]
             },
             "then": [
-              { "type": "buildBuilding", "building": "Protoss_Stargate", "count": 1 },
-              { "type": "trainUnit", "unit": "Protoss_Corsair", "count": { "weight": "defense", "min": 2, "max": 6 }, "when": { "type": "gasAtLeast", "value": 100 } }
+              { "type": "buildBuilding", "building": "Protoss_Stargate", "count": 1, "when": { "type": "gasAtLeast", "value": 120 } },
+              { "type": "trainUnit", "unit": "Protoss_Corsair", "count": 6, "when": { "type": "gasAtLeast", "value": 100 } }
             ]
           }
         ]
@@ -242,12 +267,57 @@
       },
       {
         "type": "buildBuilding", "building": "Protoss_Robotics_Facility", "count": 1,
-        "when": { "type": "armySupplyAtLeast", "value": { "weight": "tech", "min": 10, "max": 4 } }
+        "when": {
+          "type": "all",
+          "conds": [
+            { "type": "gasAtLeast", "value": 170 },
+            {
+              "type": "any",
+              "conds": [
+                { "type": "ownCountAtLeast", "unit": "Protoss_Gateway", "value": 3, "includePending": true },
+                { "type": "armySupplyAtLeast", "value": { "weight": "tech", "min": 10, "max": 4 } }
+              ]
+            }
+          ]
+        }
       },
       { "type": "buildBuilding", "building": "Protoss_Observatory", "count": 1 },
+      {
+        "type": "buildBuilding", "building": "Protoss_Stargate", "count": 2,
+        "when": {
+          "type": "all",
+          "conds": [
+            { "type": "ownCountAtLeast", "unit": "Protoss_Robotics_Facility", "value": 1, "includePending": true },
+            { "type": "gasAtLeast", "value": 120 }
+          ]
+        }
+      },
       { "type": "trainUnit", "unit": "Protoss_Observer", "count": 1, "when": { "type": "gasAtLeast", "value": 75 } },
-      { "type": "trainUnit", "unit": "Protoss_Dragoon", "count": 5, "when": { "type": "gasAtLeast", "value": 50 } },
+      {
+        "type": "trainUnit", "unit": "Protoss_Shuttle", "count": 1,
+        "when": {
+          "type": "all",
+          "conds": [
+            { "type": "ownCountAtLeast", "unit": "Protoss_Observer", "value": 1, "includePending": false },
+            { "type": "mineralsAtLeast", "value": 200 }
+          ]
+        }
+      },
+      { "type": "trainUnit", "unit": "Protoss_Corsair", "count": 2, "when": { "type": "gasAtLeast", "value": 100 } },
       { "type": "trainUnit", "unit": "Protoss_Zealot", "count": 5 },
+      {
+        "type": "trainUnit", "unit": "Protoss_Zealot", "count": 12,
+        "when": {
+          "type": "all",
+          "conds": [
+            { "type": "mineralsAtLeast", "value": 300 },
+            { "type": "not", "cond": { "type": "gasAtLeast", "value": 200 } }
+          ]
+        }
+      },
+      { "type": "trainUnit", "unit": "Protoss_Dragoon", "count": 5, "when": { "type": "gasAtLeast", "value": 50 } },
+      { "type": "trainUnit", "unit": "Protoss_Observer", "count": 3, "when": { "type": "gasAtLeast", "value": 75 } },
+      { "type": "trainUnit", "unit": "Protoss_Corsair", "count": 4, "when": { "type": "gasAtLeast", "value": 100 } },
       {
         "type": "buildBuilding", "building": "Protoss_Forge", "count": 1,
         "when": { "type": "armySupplyAtLeast", "value": 10 }
@@ -263,14 +333,12 @@
           ]
         },
         "then": [
-          { "type": "buildBuilding", "building": "Protoss_Gateway", "count": 4 },
           { "type": "buildBuilding", "building": "Protoss_Citadel_of_Adun", "count": 1 },
           { "type": "buildBuilding", "building": "Protoss_Templar_Archives", "count": 1 },
           { "type": "buildBuilding", "building": "Protoss_Photon_Cannon", "count": { "weight": "defense", "min": 1, "max": 3 } },
           { "type": "trainUnit", "unit": "Protoss_High_Templar", "count": 1, "when": { "type": "gasAtLeast", "value": 150 } },
           { "type": "research", "tech": "Psionic_Storm" },
           { "type": "research", "tech": "Leg_Enhancements" },
-          { "type": "trainUnit", "unit": "Protoss_Observer", "count": 2, "when": { "type": "gasAtLeast", "value": 75 } },
           {
             "type": "trainUnit", "unit": "Protoss_High_Templar", "count": { "weight": "tech", "min": 2, "max": 5 },
             "when": {

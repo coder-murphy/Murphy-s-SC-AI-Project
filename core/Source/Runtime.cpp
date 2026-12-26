@@ -629,6 +629,7 @@ void Runtime::resetRuntime()
   forwardAnchorPos_ = BWAPI::Positions::None;
   forwardAnchorFrame_ = -100000;
   forwardScvId_ = -1;
+  rescueProbeId_ = -1;
   matchSelfName_.clear();
   matchSelfRace_.clear();
   matchSelfRaceShort_.clear();
@@ -931,7 +932,8 @@ void Runtime::sample()
       if (u->isIdle() && !u->isConstructing()) ++idleWorkers;
     }
 
-    if (isCombatType(t) && u->isCompleted())
+    // The rescue Shuttle stays at home and does not count toward attack thresholds.
+    if (isCombatType(t) && t != BWAPI::UnitTypes::Protoss_Shuttle && u->isCompleted())
     {
       b.combatUnits.push_back(u);
       const BWAPI::Position p = u->getPosition();

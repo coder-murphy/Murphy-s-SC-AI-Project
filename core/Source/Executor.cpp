@@ -176,11 +176,20 @@ void Executor::tick(Runtime& rt)
       demand_[ChBuild].unit == BWAPI::UnitTypes::Terran_Missile_Turret &&
       (b.enemyAirSupplyPeak >= 2.0 ||
        b.countAll(BWAPI::UnitTypes::Terran_Missile_Turret) < ownDepots * essentialTurretsPerBase);
+  // Once three producers are online, continuous training can otherwise spend the
+  // next building's minerals every cycle. Protect the opening production targets.
+  const auto buildType = demand_[ChBuild].unit;
+  const bool protossOpening = hasDemand_[ChBuild] && b.armySupply >= 8.0 &&
+      ((buildType == BWAPI::UnitTypes::Protoss_Gateway && b.countAll(buildType) < 5) ||
+       (buildType == BWAPI::UnitTypes::Protoss_Stargate && b.countAll(buildType) < 2) ||
+       (buildType == BWAPI::UnitTypes::Protoss_Robotics_Facility && b.countAll(buildType) == 0) ||
+       (buildType == BWAPI::UnitTypes::Protoss_Observatory && b.countAll(buildType) == 0));
   const bool buildIsEssential =
       !hasDemand_[ChBuild] ||
       needSupplyBuild ||
       demand_[ChBuild].label == "ensureGas" ||
       ownCombatProd < 3 ||
+      protossOpening ||
       demand_[ChBuild].unit == BWAPI::UnitTypes::Terran_Bunker ||
       demand_[ChBuild].unit == BWAPI::UnitTypes::Terran_Comsat_Station ||
       turretNeedForBases;
@@ -407,6 +416,7 @@ void manageEmergencyWorkerDefense(Runtime& rt)
 
   auto isReservedNonMilitia = [&](int wid) -> bool
   {
+    if (wid == rt.rescueProbeId_) return true;
     for (size_t i = 0; i < rt.pendingBuilds_.size(); ++i)
       if (rt.pendingBuilds_[i].workerId == wid) return true;
     for (size_t i = 0; i < rt.openingScouts_.size(); ++i)
@@ -1438,14 +1448,26 @@ bool tryBuildStructure(Runtime& rt, const Demand& d)
 
   BWAPI::TilePosition target = BWAPI::TilePositions::None;
 
-  // Resolve the main base tile (completed resource depot preferred).
+  // Normally use the main. A grid extension should favor the least powered expansion.
   BWAPI::TilePosition mainBase = rt.bb().selfBase;
+  int bestCoverage = -1;
   for (auto& u : self->getUnits())
   {
-    if (u && u->exists() && u->getType().isResourceDepot() && u->isCompleted())
+    if (!u || !u->exists() || !u->getType().isResourceDepot() || !u->isCompleted()) continue;
+    const auto base = u->getTilePosition();
+    if (d.label != "extendPsi")
     {
-      mainBase = u->getTilePosition();
+      mainBase = base;
       break;
+    }
+    int coverage = 0;
+    for (auto& p : self->getUnits())
+      if (p && p->exists() && p->getType() == BWAPI::UnitTypes::Protoss_Pylon &&
+          tileDist(p->getTilePosition(), base) <= 16.0) ++coverage;
+    if (bestCoverage < 0 || coverage < bestCoverage)
+    {
+      bestCoverage = coverage;
+      mainBase = base;
     }
   }
 
@@ -1487,6 +1509,21 @@ bool tryBuildStructure(Runtime& rt, const Demand& d)
   {
     rt.logOnce("build:" + tname + ":" + place + ":notile", "exec: no valid build tile for " + tname + " (placement=" + place + ")");
     rt.blockBuildAttempt(d.label, BWAPI::TilePositions::None, BWAPI::Broodwar->getFrameCount());
+    // A full power grid can stall production indefinitely even with spare supply.
+    // Extend it one Pylon at a time, with a cap for genuinely unbuildable maps.
+    if (type.requiresPsi() && rt.bb().supplyLeft < 32 && !rt.isBuildLabelCoolingDown("extendPsi"))
+    {
+      const auto pylon = BWAPI::UnitTypes::Protoss_Pylon;
+      const int completed = rt.countOwn(pylon, false);
+      if (completed < 25 && rt.countOwn(pylon, true) == completed)
+      {
+        Demand power;
+        power.kind = DemandKind::BuildStructure;
+        power.unit = pylon;
+        power.label = "extendPsi";
+        return tryBuildStructure(rt, power);
+      }
+    }
     return false;
   }
 
@@ -1835,7 +1872,8 @@ bool shouldIssueCombatMove(BWAPI::Player self, BWAPI::Unit u, const BWAPI::Posit
   if (u->isAttackFrame() || u->isStartingAttack()) return false;
 
   const BWAPI::Order ord = u->getOrder();
-  if (ord == BWAPI::Orders::MedicHeal) return false;
+  if (ord == BWAPI::Orders::MedicHeal || ord == BWAPI::Orders::ArchonWarp ||
+      ord == BWAPI::Orders::DarkArchonMeld || ord == BWAPI::Orders::CompletingArchonSummon) return false;
 
   // Let TerranStrategy own Vulture engagement kiting and mine deployment.
   if (ut == BWAPI::UnitTypes::Terran_Vulture)
@@ -2201,7 +2239,8 @@ void issueArmyOrder(Runtime& rt, const Order& o)
     for (auto& u : self->getUnits())
     {
       if (!u || !u->exists()) continue;
-      if (u->getType().isWorker() && u->isCompleted() && !u->isConstructing() && u->isIdle())
+      if (u->getType().isWorker() && u->isCompleted() && !u->isConstructing() && u->isIdle() &&
+          !isWorkerReserved(rt, u->getID()))
       {
         if (!rt.allowAction(ApmPriority::Standard)) break;
         if (u->move(target)) rt.commitAction();

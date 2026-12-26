@@ -301,6 +301,7 @@ public:
   BWAPI::Position forwardAnchorPos_;
   int forwardAnchorFrame_;
   int forwardScvId_;
+  int rescueProbeId_ = -1;  // Reserved for Shuttle pickup until unloaded.
 
   struct MatchParticipant
   {
