@@ -151,8 +151,7 @@ bool productionFit(const Plot& site, const std::vector<Plot>& buildings, double&
   return true;
 }
 
-// An outlet may be on any side of a 2x2 block. Do not count a thin seam
-// between adjacent building sprites as a route for ground units.
+// Retain a staging area big enough for several units beside a production block.
 bool hasOutlet(const Plot& producer, const Plot& site, const std::vector<Plot>& buildings, int mw, int mh)
 {
   auto clear = [&](int x, int y)
@@ -172,6 +171,163 @@ bool hasOutlet(const Plot& producer, const Plot& site, const std::vector<Plot>& 
     if (clear(producer.right, y) || clear(producer.left - 2, y)) return true;
   return false;
 }
+
+// Walk cells represent the top-left of a ground unit, not a point.
+// Build the local terrain + reservation map once per placement search. A free
+// spawn square in a cliff pocket is dangerous even if another side is open.
+class GroundRoutes
+{
+  enum { Radius = 34 * 4, Side = Radius * 2 + 1 };
+  enum Cell : unsigned char { Blocked, Open, Before, After };
+  using Grid = std::vector<unsigned char>;
+  struct Paths
+  {
+    int width, exit = -1;
+    Grid before;
+    explicit Paths(int size) : width(size) {}
+  };
+  Paths large_{4}, small_{3}; // 32px Dragoon/Reaver and 24px Zealot/Templar clearance.
+  Grid after_;
+  std::vector<int> queue_;
+  int ox_, oy_;
+
+  // The perimeter of this rectangle is the first row of possible spawn
+  // positions. Only the interior collides with the building. Round the
+  // building's pixel bounds out to walk cells, including its sprite margins.
+  struct Ring { int left, top, right, bottom; };
+  Ring ring(const Plot& p, int width) const
+  {
+    const int cx = (p.left + p.right) * 2 - ox_;
+    const int cy = (p.top + p.bottom) * 2 - oy_;
+    return {cx - (p.type.dimensionLeft() + 7) / 8 - width,
+            cy - (p.type.dimensionUp() + 7) / 8 - width,
+            cx + (p.type.dimensionRight() + 8) / 8,
+            cy + (p.type.dimensionDown() + 8) / 8};
+  }
+
+  static void block(Grid& grid, const Ring& r)
+  {
+    const int left = std::max(0, r.left + 1), right = std::min(int(Side), r.right);
+    if (left >= right) return;
+    for (int y = std::max(0, r.top + 1); y < std::min(int(Side), r.bottom); ++y)
+      std::fill(grid.begin() + y * Side + left, grid.begin() + y * Side + right, Blocked);
+  }
+
+  template<class F>
+  static void perimeter(const Ring& r, F visit)
+  {
+    for (int x = r.left; x <= r.right; ++x)
+    {
+      visit(r.top * Side + x);
+      visit(r.bottom * Side + x);
+    }
+    for (int y = r.top + 1; y < r.bottom; ++y)
+    {
+      visit(y * Side + r.left);
+      visit(y * Side + r.right);
+    }
+  }
+
+  void flood(Grid& grid, int start, Cell from, Cell to)
+  {
+    queue_.clear();
+    grid[start] = to;
+    queue_.push_back(start);
+    for (size_t head = 0; head < queue_.size(); ++head)
+    {
+      const int i = queue_[head];
+      for (int next : {i - Side, i + Side, i - 1, i + 1})
+      {
+        if (grid[next] != from) continue;
+        grid[next] = to;
+        queue_.push_back(next);
+      }
+    }
+  }
+
+  bool safeSpawns(const Paths& paths, const Plot& producer, bool newBuilding) const
+  {
+    const Ring r = ring(producer, paths.width);
+    if (r.left < 1 || r.top < 1 || r.right >= Side - 1 || r.bottom >= Side - 1) return !newBuilding;
+    bool hadExit = false, hasExit = false, trapped = false;
+    perimeter(r, [&](int i) {
+      hadExit |= paths.before[i] == Before;
+      hasExit |= after_[i] == After;
+      // Flush neighbours can occupy a former spawn square. A square still
+      // available for spawning must not lose its route to open ground.
+      if (after_[i] == Before || (newBuilding && after_[i] == Open)) trapped = true;
+    });
+    return !trapped && (hasExit || (!newBuilding && !hadExit));
+  }
+
+  void prepare(Paths& paths, const Grid& clearance, const Plot& depot, const std::vector<Plot>& buildings)
+  {
+    paths.before = clearance;
+    for (auto& cell : paths.before) cell = cell >= paths.width ? Open : Blocked;
+    for (const auto& b : buildings) block(paths.before, ring(b, paths.width));
+
+    // Start from the largest connected area touching the Nexus. Its far end
+    // stays fixed across candidates, so sealing the base exit also fails.
+    after_ = paths.before;
+    size_t largest = 0;
+    perimeter(ring(depot, paths.width), [&](int i) {
+      if (after_[i] != Open) return;
+      flood(after_, i, Open, Before);
+      if (queue_.size() > largest) { largest = queue_.size(); paths.exit = queue_.back(); }
+    });
+    if (paths.exit >= 0) flood(paths.before, paths.exit, Open, Before);
+  }
+
+  bool preserves(const Paths& paths, const Plot& site, const std::vector<Plot>& buildings)
+  {
+    const bool allProducers = paths.width == large_.width;
+    const bool checkNew = allProducers ? site.groundProducer() : site.type == Protoss_Gateway;
+    if (paths.exit < 0) return !checkNew;
+    after_ = paths.before;
+    block(after_, ring(site, paths.width));
+    if (after_[paths.exit] == Blocked) return false;
+    flood(after_, paths.exit, Before, After);
+    if (checkNew && !safeSpawns(paths, site, true)) return false;
+    for (const auto& b : buildings)
+      if (b.ours && (allProducers ? b.groundProducer() : b.type == Protoss_Gateway) &&
+          !safeSpawns(paths, b, false)) return false;
+    return true;
+  }
+
+public:
+  GroundRoutes(const BWAPI::TilePosition& base, const std::vector<Plot>& buildings,
+               BWAPI::UnitType type, int mw, int mh)
+    : ox_(base.x * 4 - Radius), oy_(base.y * 4 - Radius)
+  {
+    const bool gateways = type == Protoss_Gateway || std::any_of(buildings.begin(), buildings.end(),
+        [](const Plot& p) { return p.ours && p.type == Protoss_Gateway; });
+    if (!gateways && type != Protoss_Robotics_Facility && std::none_of(buildings.begin(), buildings.end(),
+        [](const Plot& p) { return p.ours && p.type == Protoss_Robotics_Facility; })) return;
+
+    // Largest fully walkable square at each cell, computed bottom-up. Keep
+    // a blocked border so the flood cannot wrap rows or cross the map edge.
+    Grid clearance(Side * Side, 0);
+    for (int y = Side - 2; y > 0; --y)
+    {
+      if (oy_ + y < 0 || oy_ + y >= mh * 4) continue;
+      for (int x = Side - 2; x > 0; --x)
+      {
+        if (ox_ + x < 0 || ox_ + x >= mw * 4 || !BWAPI::Broodwar->isWalkable(ox_ + x, oy_ + y)) continue;
+        const int i = y * Side + x;
+        const int smaller = std::min({clearance[i + 1], clearance[i + Side], clearance[i + Side + 1]});
+        clearance[i] = static_cast<unsigned char>(std::min(smaller + 1, large_.width));
+      }
+    }
+    const Plot depot(base.x, base.y, Protoss_Nexus);
+    prepare(large_, clearance, depot, buildings);
+    if (gateways) prepare(small_, clearance, depot, buildings);
+  }
+
+  bool allows(const Plot& site, const std::vector<Plot>& buildings)
+  {
+    return preserves(large_, site, buildings) && preserves(small_, site, buildings);
+  }
+};
 }  // namespace
 
 // Score compact layouts before falling back to isolated sites. The executor
@@ -197,7 +353,7 @@ BWAPI::TilePosition ProtossStrategy::findBuildTile(const Runtime& rt, const BWAP
     if (!t.isValid()) return;
     if (ours && ut.isResourceDepot()) depots.push_back(t);
     if (ours && ut == Protoss_Pylon && (done || isPylon)) pylons.push_back(t);
-    if (std::abs(t.x - base.x) <= 30 && std::abs(t.y - base.y) <= 30)
+    if (std::abs(t.x - base.x) <= 38 && std::abs(t.y - base.y) <= 38)
       buildings.emplace_back(t.x, t.y, ut, ours);
   };
   for (auto u : BWAPI::Broodwar->getAllUnits())
@@ -311,6 +467,8 @@ BWAPI::TilePosition ProtossStrategy::findBuildTile(const Runtime& rt, const BWAP
     }
   }
   std::sort(candidates.begin(), candidates.end(), [](const Candidate& a, const Candidate& b) { return a.score < b.score; });
+  if (candidates.empty()) return BWAPI::TilePositions::None;
+  GroundRoutes routes(base, buildings, type, mw, mh);
   for (const auto& c : candidates)
   {
     if (!placementReady(rt, c.tile, type, false)) continue;
@@ -326,7 +484,7 @@ BWAPI::TilePosition ProtossStrategy::findBuildTile(const Runtime& rt, const BWAP
         break;
       }
     }
-    if (!closesExit) return c.tile;
+    if (!closesExit && routes.allows(site, buildings)) return c.tile;
   }
   return BWAPI::TilePositions::None;
 }
