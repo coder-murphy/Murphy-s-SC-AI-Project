@@ -1,8 +1,8 @@
 # Mph.StarCraft1.AIProject
 
-基于 **BWAPI 4.4.0** 构建的《星际争霸：母巢之战 1.16.1》数据驱动积木式 AI 工程：以一份 JSON 契约作为单一事实源，串联 **C++ 多通道运行时 (`core/`)**、**Web 可视化积木编辑器 (`editor/`)** 与 **WPF 桌面配置器 (`configurator/`)**，支持在不重新编译 DLL 的情况下，于对局中热更新 AI 策略。
+这是一个基于 **BWAPI 4.4.0** 的《星际争霸：母巢之战》1.16.1 AI 项目。你可以在 Web 编辑器里用积木编排建造顺序、出兵和攻防策略，通过桌面配置器部署到游戏中。对局中也能调整策略，无需重新编译 DLL。
 
-> License: **MIT License**. See [LICENSE](LICENSE).
+本项目采用 [MIT 许可证](LICENSE)。欢迎分享战术方案和对局反馈，也欢迎使用 Claude、Gemini、Codex 等工具参与开发。
 
 ---
 
