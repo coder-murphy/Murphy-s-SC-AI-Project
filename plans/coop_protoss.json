@@ -1,0 +1,314 @@
+{
+  "$schema": "../contract/plan.schema.json",
+  "meta": {
+    "name": "coop_protoss",
+    "title": "GPT Thuban · 右枢｜神族双兵营龙骑，三矿闪电白球",
+    "description": "狂热者掩护龙骑开二矿，侦测器随军反隐。双矿提速、升攻防、出电兵研究心灵风暴，三矿八兵营补执政官。遇空袭加光子炮和龙骑，敌空军成群时增援海盗船。",
+    "version": 1,
+    "race": "Protoss",
+    "evalEveryFrames": 12
+  },
+  "profile": {
+    "economy": 70,
+    "expansion": 50,
+    "tech": 60,
+    "army": 60,
+    "aggression": 40,
+    "defense": 55,
+    "support": 85
+  },
+  "decision": {
+    "type": "priority",
+    "children": [
+      {
+        "type": "if",
+        "cond": {
+          "type": "any",
+          "conds": [
+            { "type": "baseUnderAttack", "who": "self", "withinSeconds": 8 },
+            { "type": "threatAtLeast", "level": 3 }
+          ]
+        },
+        "then": [
+          { "type": "setMode", "mode": "defend" },
+          { "type": "order", "kind": "defend", "target": "selfBase" }
+        ]
+      },
+      {
+        "type": "if",
+        "cond": { "type": "baseUnderAttack", "who": "ally", "withinSeconds": 6 },
+        "then": [
+          { "type": "setMode", "mode": "assist" },
+          { "type": "order", "kind": "defend", "target": "allyBase", "minArmySupply": { "weight": "support", "min": 12, "max": 0 } }
+        ]
+      },
+      {
+        "type": "if",
+        "cond": { "type": "playerOrderIs", "value": "defend" },
+        "then": [
+          { "type": "setMode", "mode": "assist" },
+          { "type": "order", "kind": "defend", "target": "allyBase" }
+        ]
+      },
+      {
+        "type": "if",
+        "cond": { "type": "playerOrderIs", "value": "attack" },
+        "then": [
+          { "type": "setMode", "mode": "attack" },
+          { "type": "order", "kind": "assist", "target": "player" }
+        ]
+      },
+      {
+        "type": "if",
+        "cond": { "type": "playerOrderIs", "value": "follow" },
+        "then": [
+          { "type": "setMode", "mode": "assist" },
+          { "type": "order", "kind": "follow", "target": "player" }
+        ]
+      },
+      {
+        "type": "if",
+        "cond": { "type": "playerOrderIs", "value": "hold" },
+        "then": [
+          { "type": "setMode", "mode": "develop" },
+          { "type": "order", "kind": "defend", "target": "selfBase" }
+        ]
+      },
+      {
+        "type": "if",
+        "cond": {
+          "type": "all",
+          "conds": [
+            { "type": "gameSecondsAtLeast", "value": 300 },
+            {
+              "type": "any",
+              "conds": [
+                { "type": "operationalBasesAtLeast", "count": 2, "minWorkers": 10 },
+                { "type": "gameSecondsAtLeast", "value": 480 }
+              ]
+            },
+            { "type": "armySupplyAtLeast", "value": { "weight": "aggression", "min": 44, "max": 24 } }
+          ]
+        },
+        "then": [
+          { "type": "setMode", "mode": "attack" },
+          { "type": "order", "kind": "attack", "target": "enemyBase", "minArmySupply": { "weight": "aggression", "min": 44, "max": 24 } }
+        ]
+      },
+      {
+        "type": "if",
+        "cond": { "type": "always" },
+        "then": [
+          { "type": "setMode", "mode": "develop" },
+          { "type": "order", "kind": "defend", "target": "selfBase" }
+        ]
+      }
+    ]
+  },
+  "production": {
+    "type": "priority",
+    "children": [
+      { "type": "ensureSupply", "buffer": 2 },
+      { "type": "ensureSupply", "buffer": 5, "when": { "type": "supplyUsedAtLeast", "value": 20 } },
+      { "type": "ensureSupply", "buffer": 10, "when": { "type": "supplyUsedAtLeast", "value": 60 } },
+      { "type": "trainWorker", "target": 8 },
+      {
+        "type": "buildBuilding", "building": "Protoss_Pylon", "count": 1,
+        "when": { "type": "workersAtLeast", "value": 7 }
+      },
+      {
+        "type": "buildBuilding", "building": "Protoss_Gateway", "count": 1,
+        "when": { "type": "ownCountAtLeast", "unit": "Protoss_Pylon", "value": 1, "includePending": false }
+      },
+      {
+        "type": "ensureGas", "refineries": 1, "workers": 3,
+        "when": {
+          "type": "all",
+          "conds": [
+            { "type": "workersAtLeast", "value": 10 },
+            { "type": "ownCountAtLeast", "unit": "Protoss_Gateway", "value": 1, "includePending": true }
+          ]
+        }
+      },
+      {
+        "type": "ensureGas", "refineries": 2, "workers": 3,
+        "when": { "type": "ownCountAtLeast", "unit": "Protoss_Nexus", "value": 2, "includePending": false }
+      },
+      {
+        "type": "ensureGas", "refineries": 3, "workers": 3,
+        "when": { "type": "ownCountAtLeast", "unit": "Protoss_Nexus", "value": 3, "includePending": false }
+      },
+      {
+        "type": "buildBuilding", "building": "Protoss_Cybernetics_Core", "count": 1,
+        "when": {
+          "type": "any",
+          "conds": [
+            { "type": "ownCountAtLeast", "unit": "Protoss_Zealot", "value": 1, "includePending": true },
+            { "type": "enemyAirSupplyAtLeast", "value": 2 },
+            { "type": "supplyUsedAtLeast", "value": 18 }
+          ]
+        }
+      },
+      {
+        "type": "buildBuilding", "building": "Protoss_Gateway", "count": 2,
+        "when": {
+          "type": "all",
+          "conds": [
+            { "type": "workersAtLeast", "value": 12 },
+            { "type": "ownCountAtLeast", "unit": "Protoss_Cybernetics_Core", "value": 1, "includePending": true }
+          ]
+        }
+      },
+      {
+        "type": "if",
+        "cond": { "type": "enemyAirSupplyAtLeast", "value": 2 },
+        "then": [
+          { "type": "trainUnit", "unit": "Protoss_Dragoon", "count": 4, "when": { "type": "gasAtLeast", "value": 50 } },
+          { "type": "buildBuilding", "building": "Protoss_Forge", "count": 1, "when": { "type": "ownCountAtLeast", "unit": "Protoss_Gateway", "value": 1 } },
+          { "type": "buildBuilding", "building": "Protoss_Photon_Cannon", "count": { "weight": "defense", "min": 1, "max": 3 } },
+          {
+            "type": "if",
+            "cond": {
+              "type": "all",
+              "conds": [
+                { "type": "enemyAirSupplyAtLeast", "value": 6 },
+                { "type": "workersAtLeast", "value": 16 }
+              ]
+            },
+            "then": [
+              { "type": "buildBuilding", "building": "Protoss_Stargate", "count": 1 },
+              { "type": "trainUnit", "unit": "Protoss_Corsair", "count": { "weight": "defense", "min": 2, "max": 6 }, "when": { "type": "gasAtLeast", "value": 100 } }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "if",
+        "cond": { "type": "modeIs", "mode": "defend" },
+        "then": [
+          { "type": "trainUnit", "unit": "Protoss_Zealot", "count": 2 },
+          { "type": "trainUnit", "unit": "Protoss_Dragoon", "count": { "weight": "defense", "min": 2, "max": 6 }, "when": { "type": "gasAtLeast", "value": 50 } },
+          { "type": "trainUnit", "unit": "Protoss_Zealot", "count": { "weight": "defense", "min": 4, "max": 10 } },
+          { "type": "buildBuilding", "building": "Protoss_Forge", "count": 1, "when": { "type": "ownCountAtLeast", "unit": "Protoss_Gateway", "value": 1 } },
+          { "type": "buildBuilding", "building": "Protoss_Photon_Cannon", "count": { "weight": "defense", "min": 1, "max": 3 } }
+        ]
+      },
+      {
+        "type": "if",
+        "cond": {
+          "type": "any",
+          "conds": [
+            { "type": "modeIs", "mode": "attack" },
+            { "type": "modeIs", "mode": "assist" }
+          ]
+        },
+        "then": [
+          { "type": "trainUnit", "unit": "Protoss_Dragoon", "count": 4, "when": { "type": "gasAtLeast", "value": 50 } },
+          { "type": "trainUnit", "unit": "Protoss_Zealot", "count": 4 }
+        ]
+      },
+      { "type": "trainWorker", "target": { "weight": "economy", "min": 8, "max": 14 } },
+      { "type": "trainUnit", "unit": "Protoss_Zealot", "count": 1 },
+      { "type": "trainUnit", "unit": "Protoss_Zealot", "count": 3, "when": { "type": "enemyRaceIs", "race": "Zerg" } },
+      { "type": "trainUnit", "unit": "Protoss_Dragoon", "count": 2, "when": { "type": "gasAtLeast", "value": 50 } },
+      { "type": "trainWorker", "target": 0 },
+      { "type": "trainUnit", "unit": "Protoss_Zealot", "count": 2 },
+      { "type": "research", "tech": "Singularity_Charge" },
+      {
+        "type": "if",
+        "cond": { "type": "not", "cond": { "type": "modeIs", "mode": "defend" } },
+        "then": [
+          {
+            "type": "expand", "targetCount": 2, "minMinerals": 400,
+            "when": {
+              "type": "all",
+              "conds": [
+                { "type": "workersAtLeast", "value": 14 },
+                { "type": "armySupplyAtLeast", "value": { "weight": "expansion", "min": 12, "max": 8 } }
+              ]
+            }
+          },
+          {
+            "type": "expand", "targetCount": 3, "minMinerals": 400,
+            "when": {
+              "type": "all",
+              "conds": [
+                { "type": "operationalBasesAtLeast", "count": 2, "minWorkers": 9 },
+                { "type": "armySupplyAtLeast", "value": { "weight": "expansion", "min": 36, "max": 20 } }
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "type": "buildBuilding", "building": "Protoss_Robotics_Facility", "count": 1,
+        "when": { "type": "armySupplyAtLeast", "value": { "weight": "tech", "min": 10, "max": 4 } }
+      },
+      { "type": "buildBuilding", "building": "Protoss_Observatory", "count": 1 },
+      { "type": "trainUnit", "unit": "Protoss_Observer", "count": 1, "when": { "type": "gasAtLeast", "value": 75 } },
+      { "type": "trainUnit", "unit": "Protoss_Dragoon", "count": 5, "when": { "type": "gasAtLeast", "value": 50 } },
+      { "type": "trainUnit", "unit": "Protoss_Zealot", "count": 5 },
+      {
+        "type": "buildBuilding", "building": "Protoss_Forge", "count": 1,
+        "when": { "type": "armySupplyAtLeast", "value": 10 }
+      },
+      { "type": "buildBuilding", "building": "Protoss_Photon_Cannon", "count": 1 },
+      {
+        "type": "if",
+        "cond": {
+          "type": "any",
+          "conds": [
+            { "type": "ownCountAtLeast", "unit": "Protoss_Nexus", "value": 2, "includePending": false },
+            { "type": "gameSecondsAtLeast", "value": 480 }
+          ]
+        },
+        "then": [
+          { "type": "buildBuilding", "building": "Protoss_Gateway", "count": 4 },
+          { "type": "buildBuilding", "building": "Protoss_Citadel_of_Adun", "count": 1 },
+          { "type": "buildBuilding", "building": "Protoss_Templar_Archives", "count": 1 },
+          { "type": "buildBuilding", "building": "Protoss_Photon_Cannon", "count": { "weight": "defense", "min": 1, "max": 3 } },
+          { "type": "trainUnit", "unit": "Protoss_High_Templar", "count": 1, "when": { "type": "gasAtLeast", "value": 150 } },
+          { "type": "research", "tech": "Psionic_Storm" },
+          { "type": "research", "tech": "Leg_Enhancements" },
+          { "type": "trainUnit", "unit": "Protoss_Observer", "count": 2, "when": { "type": "gasAtLeast", "value": 75 } },
+          {
+            "type": "trainUnit", "unit": "Protoss_High_Templar", "count": { "weight": "tech", "min": 2, "max": 5 },
+            "when": {
+              "type": "all",
+              "conds": [
+                { "type": "hasTech", "tech": "Psionic_Storm" },
+                { "type": "gasAtLeast", "value": 150 }
+              ]
+            }
+          }
+        ]
+      },
+      { "type": "research", "tech": "Protoss_Ground_Weapons" },
+      { "type": "research", "tech": "Protoss_Ground_Armor" },
+      { "type": "trainUnit", "unit": "Protoss_Dragoon", "count": 10, "when": { "type": "gasAtLeast", "value": 50 } },
+      { "type": "trainUnit", "unit": "Protoss_Zealot", "count": 8 },
+      {
+        "type": "if",
+        "cond": { "type": "ownCountAtLeast", "unit": "Protoss_Nexus", "value": 3, "includePending": false },
+        "then": [
+          { "type": "buildBuilding", "building": "Protoss_Gateway", "count": 6 },
+          { "type": "buildBuilding", "building": "Protoss_Forge", "count": 2 },
+          { "type": "buildBuilding", "building": "Protoss_Gateway", "count": 8, "when": { "type": "operationalBasesAtLeast", "count": 3, "minWorkers": 9 } },
+          { "type": "research", "tech": "Protoss_Plasma_Shields" },
+          {
+            "type": "trainUnit", "unit": "Protoss_Archon", "count": { "weight": "army", "min": 1, "max": 3 },
+            "when": {
+              "type": "all",
+              "conds": [
+                { "type": "hasTech", "tech": "Psionic_Storm" },
+                { "type": "ownCountAtLeast", "unit": "Protoss_High_Templar", "value": 4, "includePending": false }
+              ]
+            }
+          }
+        ]
+      },
+      { "type": "trainUnit", "unit": "Protoss_Dragoon", "count": { "weight": "army", "min": 18, "max": 38 }, "when": { "type": "gasAtLeast", "value": 50 } },
+      { "type": "trainUnit", "unit": "Protoss_Zealot", "count": { "weight": "army", "min": 16, "max": 36 } }
+    ]
+  }
+}

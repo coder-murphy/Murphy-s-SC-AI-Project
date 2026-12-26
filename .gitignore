@@ -92,6 +92,7 @@ core/MurphyAIModule/
 
 # WPF configurator
 configurator/bin/
+configurator/bin_next/
 configurator/obj/
 configurator/config.json
 # Local StarCraft 1 artwork for the UI background (copyrighted: keep out of the repo)

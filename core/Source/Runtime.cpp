@@ -15,11 +15,11 @@ namespace scai
 {
 namespace
 {
-const char* kAiName = "Gemini Polaris v1.0";
 const char* kLogPath = "bwapi-data/write/scai.log";
 const char* kErrPath = "bwapi-data/write/plan-errors.log";
+const char* kMatchHistoryPath = "bwapi-data/write/match-history.jsonl";
+const char* kMatchRecordsPath = "bwapi-data/write/match-records.json";
 const char* kPlanDir = "bwapi-data/AI/plans/";
-const char* kDefaultPlan = "coop_terran";
 const char* kRuntimeConfigPath = "bwapi-data/AI/runtime-config.json";
 const double kPlayerOrderTtl = 60.0;
 
@@ -55,6 +55,32 @@ std::string timeStamp()
   char buf[32];
   std::snprintf(buf, sizeof(buf), "%02u:%02u:%02u", st.wHour, st.wMinute, st.wSecond);
   return std::string(buf);
+}
+
+std::string isoTimestamp()
+{
+  SYSTEMTIME st;
+  GetLocalTime(&st);
+  char buf[32];
+  std::snprintf(buf, sizeof(buf), "%04u-%02u-%02u %02u:%02u:%02u",
+                st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+  return std::string(buf);
+}
+
+std::string raceToFull(BWAPI::Race r)
+{
+  if (r == BWAPI::Races::Terran) return "Terran";
+  if (r == BWAPI::Races::Zerg) return "Zerg";
+  if (r == BWAPI::Races::Protoss) return "Protoss";
+  return "Unknown";
+}
+
+std::string raceToShort(BWAPI::Race r)
+{
+  if (r == BWAPI::Races::Terran) return "T";
+  if (r == BWAPI::Races::Zerg) return "Z";
+  if (r == BWAPI::Races::Protoss) return "P";
+  return "U";
 }
 
 void appendLog(const char* path, const std::string& msg)
@@ -428,7 +454,6 @@ int ApmLimiter::droppedWindow(int frame)
 
 Runtime::Runtime()
   : planValid_(false),
-    planPath_(std::string(kPlanDir) + kDefaultPlan + ".json"),
     planMtime_(0ULL),
     planMissingLogged_(false),
     runtimeConfigPath_(kRuntimeConfigPath),
@@ -466,6 +491,7 @@ Runtime::Runtime()
   forwardAnchorPos_ = BWAPI::Positions::None;
   forwardAnchorFrame_ = -100000;
   forwardScvId_ = -1;
+  matchRecorded_ = false;
   openingScouts_.clear();
   militiaWorkerIds_.clear();
   scoutCountDispatched_ = 0;
@@ -603,6 +629,12 @@ void Runtime::resetRuntime()
   forwardAnchorPos_ = BWAPI::Positions::None;
   forwardAnchorFrame_ = -100000;
   forwardScvId_ = -1;
+  matchSelfName_.clear();
+  matchSelfRace_.clear();
+  matchSelfRaceShort_.clear();
+  matchMapName_.clear();
+  matchParticipants_.clear();
+  matchRecorded_ = false;
   openingScouts_.clear();
   militiaWorkerIds_.clear();
   scoutCountDispatched_ = 0;
@@ -641,7 +673,7 @@ void Runtime::setApmMode(const std::string& mode, int cap, bool announce)
   const std::string capStr = apm_.isUnlimited() ? "unlimited" : std::to_string(apm_.cap());
   logLine("apm -> " + apm_.mode() + " (" + capStr + ")");
   if (announce && !BWAPI::Broodwar->isReplay())
-    BWAPI::Broodwar->sendTextEx(false, "[%s] APM mode -> %s (%s)", kAiName, apm_.mode().c_str(), capStr.c_str());
+    BWAPI::Broodwar->sendTextEx(false, "[%s] APM mode -> %s (%s)", raceStrategy_->aiName(), apm_.mode().c_str(), capStr.c_str());
 }
 
 bool Runtime::reloadRuntimeConfigIfChanged(bool announce)
@@ -695,20 +727,23 @@ void Runtime::onStart()
     raceStrategy_ = RaceStrategyFactory::createStrategyFromRace(BWAPI::Broodwar->self()->getRace());
   else
     raceStrategy_ = RaceStrategyFactory::createStrategyFromRace("terran");
-  planPath_ = std::string(kPlanDir) + kDefaultPlan + ".json";
+  const std::string defaultPlan = std::string("coop_") + raceStrategy_->raceName();
+  planPath_ = std::string(kPlanDir) + defaultPlan + ".json";
   reloadPlanIfChanged();
   reloadRuntimeConfigIfChanged(false);
   if (exec_) exec_->reset();
   const std::string apmDesc = apm_.isUnlimited()
                                   ? (apm_.mode() + " unlimited")
                                   : (apm_.mode() + " " + std::to_string(apm_.cap()));
-  logLine(std::string("ai started: ") + kAiName + " (raceStrategy=" + raceStrategy_->raceName() + ", apm=" + apmDesc + ")");
+  const char* aiName = raceStrategy_->aiName();
+  logLine(std::string("ai started: ") + aiName + " (raceStrategy=" + raceStrategy_->raceName() + ", apm=" + apmDesc + ")");
   if (!BWAPI::Broodwar->isReplay())
   {
+    captureMatchParticipants();
     if (planValid_)
-      BWAPI::Broodwar->sendTextEx(false, "[%s] online! (plan: %s, apm: %s)", kAiName, kDefaultPlan, apmDesc.c_str());
+      BWAPI::Broodwar->sendTextEx(false, "[%s] online! (plan: %s, apm: %s)", aiName, defaultPlan.c_str(), apmDesc.c_str());
     else
-      BWAPI::Broodwar->sendTextEx(false, "[%s] plan not loaded (see bwapi-data/write/plan-errors.log)", kAiName);
+      BWAPI::Broodwar->sendTextEx(false, "[%s] plan not loaded (see bwapi-data/write/plan-errors.log)", aiName);
   }
   tickPlan();
 }
@@ -725,6 +760,8 @@ void Runtime::onFrame()
 void Runtime::onEnd(bool isWinner)
 {
   logLine(std::string("game end, winner=") + (isWinner ? "yes" : "no"));
+  if (!BWAPI::Broodwar->isReplay() && !matchRecorded_)
+    recordMatchResult(isWinner);
   // Flush the final snapshot + black box on game end (post-mortem after a crash or disconnect).
   exportStateSnapshot();
   exportBlackBox();
@@ -833,6 +870,7 @@ void Runtime::sample()
   b.doneCount.clear();
   b.techDone.clear();
   b.upgradeDone.clear();
+  b.upgradeLevel.clear();
   b.researchingTechs.clear();
   b.upgradingUpgrades.clear();
   b.combatUnits.clear();
@@ -845,6 +883,7 @@ void Runtime::sample()
   int mineralWorkers = 0, gasWorkers = 0, idleWorkers = 0;
   double sx = 0.0, sy = 0.0;
   std::map<int, int> hpNow;
+  std::vector<BWAPI::Position> damagedOwnBuildings;
 
   // ---- own units: counts, pending queues, tech, workers, combat, damage ----
   for (auto& u : self->getUnits())
@@ -910,12 +949,38 @@ void Runtime::sample()
       b.lastDamagedAny = b.seconds;
       if (t.isBuilding())
       {
-        b.lastDamagedSelf = b.seconds;
-        b.lastDamagedSelfPos = u->getPosition();
-        b.lastDamagedSelfPosValid = b.lastDamagedSelfPos.isValid();
+        const BWAPI::Position dp = u->getPosition();
+        if (dp.isValid()) damagedOwnBuildings.push_back(dp);
       }
     }
     hpNow[id] = hp;
+  }
+
+  // Only flag own base under attack if the damaged building is near an own depot
+  // (forward SimCity Bunkers/Turrets taking fire must not pull the entire army home).
+  for (size_t i = 0; i < damagedOwnBuildings.size(); ++i)
+  {
+    const BWAPI::Position& dp = damagedOwnBuildings[i];
+    bool nearOwnBase = false;
+    if (!b.ownDepotPos.empty())
+    {
+      for (size_t k = 0; k < b.ownDepotPos.size(); ++k)
+      {
+        if (dp.getDistance(b.ownDepotPos[k]) <= 20.0 * 32.0) { nearOwnBase = true; break; }
+      }
+    }
+    else if (b.selfBase.isValid())
+    {
+      const BWAPI::Position selfPos(b.selfBase.x * 32 + 64, b.selfBase.y * 32 + 48);
+      if (dp.getDistance(selfPos) <= 20.0 * 32.0) nearOwnBase = true;
+    }
+    if (nearOwnBase)
+    {
+      b.lastDamagedSelf = b.seconds;
+      b.lastDamagedSelfPos = dp;
+      b.lastDamagedSelfPosValid = true;
+      break;
+    }
   }
 
   b.mineralWorkers = mineralWorkers;
@@ -1088,7 +1153,12 @@ void Runtime::sample()
   {
     const BWAPI::UpgradeType uu(i);
     if (uu == BWAPI::UpgradeTypes::None || uu == BWAPI::UpgradeTypes::Unknown) continue;
-    if (self->getUpgradeLevel(uu) > 0) b.upgradeDone.insert(i);
+    const int ulvl = self->getUpgradeLevel(uu);
+    if (ulvl > 0)
+    {
+      b.upgradeDone.insert(i);
+      b.upgradeLevel[i] = ulvl;
+    }
   }
 
   // ---- ally ----
@@ -1349,24 +1419,48 @@ void Runtime::sample()
   }
 
   // ---- threat level ----
-  // Level 3 is strictly for own base danger (own building damaged or enemy within 22 tiles of
-  // any own depot), so ally base damage routes cleanly to the assist branch instead of falsely
-  // pulling defenders to selfBase.
+  // Level 3 is strictly for genuine own base danger (own base building damaged or a combat
+  // threat within 18 tiles of an own depot), ignoring harmless Overlords, Observers, scouts,
+  // and passive buildings so we never stay pinned in defend mode after SimCity completes.
   bool enemyNearSelfBase = false;
-  for (size_t i = 0; i < b.visibleEnemyPos.size() && !enemyNearSelfBase; ++i)
+  for (BWAPI::Player e : BWAPI::Broodwar->enemies())
   {
-    const BWAPI::Position& ep = b.visibleEnemyPos[i];
-    if (!b.ownDepotPos.empty())
+    if (!e || e->isDefeated() || enemyNearSelfBase) continue;
+    for (auto& eu : e->getUnits())
     {
-      for (size_t k = 0; k < b.ownDepotPos.size(); ++k)
+      if (!eu || !eu->exists()) continue;
+      const BWAPI::UnitType et = eu->getType();
+      if (et.isWorker() || et == BWAPI::UnitTypes::Zerg_Overlord ||
+          et == BWAPI::UnitTypes::Protoss_Observer ||
+          et.isBeacon() || et.isSpecialBuilding())
+        continue;
+      if (et.isBuilding() && !et.canAttack() && et != BWAPI::UnitTypes::Terran_Bunker)
+        continue;
+      const bool isRealThreat =
+          et.canAttack() ||
+          et == BWAPI::UnitTypes::Terran_Bunker ||
+          et == BWAPI::UnitTypes::Protoss_Reaver ||
+          et == BWAPI::UnitTypes::Protoss_High_Templar ||
+          et == BWAPI::UnitTypes::Protoss_Shuttle ||
+          et == BWAPI::UnitTypes::Terran_Dropship ||
+          et == BWAPI::UnitTypes::Zerg_Lurker ||
+          et == BWAPI::UnitTypes::Zerg_Defiler;
+      if (!isRealThreat) continue;
+      const BWAPI::Position ep = eu->getPosition();
+      if (!ep.isValid()) continue;
+      if (!b.ownDepotPos.empty())
       {
-        if (ep.getDistance(b.ownDepotPos[k]) <= 22.0 * 32.0) { enemyNearSelfBase = true; break; }
+        for (size_t k = 0; k < b.ownDepotPos.size(); ++k)
+        {
+          if (ep.getDistance(b.ownDepotPos[k]) <= 18.0 * 32.0) { enemyNearSelfBase = true; break; }
+        }
       }
-    }
-    else if (b.selfBase.isValid())
-    {
-      const BWAPI::Position selfPos(b.selfBase.x * 32 + 64, b.selfBase.y * 32 + 48);
-      if (ep.getDistance(selfPos) <= 22.0 * 32.0) enemyNearSelfBase = true;
+      else if (b.selfBase.isValid())
+      {
+        const BWAPI::Position selfPos(b.selfBase.x * 32 + 64, b.selfBase.y * 32 + 48);
+        if (ep.getDistance(selfPos) <= 18.0 * 32.0) enemyNearSelfBase = true;
+      }
+      if (enemyNearSelfBase) break;
     }
   }
   int tl = 0;
@@ -1377,6 +1471,9 @@ void Runtime::sample()
 
   // ---- expansion candidate sites (cached ~7s) ----
   refreshExpansionSites();
+
+  // ---- resolve any Random/Unknown participant races once scouted ----
+  updateParticipantRaces();
 }
 
 // Computes exact 4-connected ground-walking distance (in build tiles) from `origin` once per
@@ -1867,7 +1964,7 @@ void Runtime::exportStateSnapshot()
   std::string s;
   s.reserve(4096);
   s += "{\n";
-  s += std::string("  \"aiName\": \"") + kAiName + "\",\n";
+  s += std::string("  \"aiName\": \"") + raceStrategy_->aiName() + "\",\n";
   s += "  \"frame\": " + std::to_string(b.frame) + ",\n";
   s += "  \"seconds\": " + std::to_string(static_cast<int>(b.seconds)) + ",\n";
   s += "  \"minerals\": " + std::to_string(b.minerals) + ",\n";
@@ -1971,7 +2068,9 @@ void Runtime::exportStateSnapshot()
     {
       if (!first) s += ", ";
       first = false;
-      s += "\"" + BWAPI::UpgradeType(*it).getName() + "\"";
+      const BWAPI::UpgradeType uu(*it);
+      const int ulvl = b.upgradeLevelOf(uu);
+      s += "\"" + uu.getName() + ((uu.maxRepeats() > 1) ? (" Lv" + std::to_string(ulvl)) : "") + "\"";
     }
   }
   s += "],\n";
@@ -1993,7 +2092,9 @@ void Runtime::exportStateSnapshot()
     {
       if (!first) s += ", ";
       first = false;
-      s += "\"" + BWAPI::UpgradeType(*it).getName() + "\"";
+      const BWAPI::UpgradeType uu(*it);
+      const int nextLvl = b.upgradeLevelOf(uu) + 1;
+      s += "\"" + uu.getName() + ((uu.maxRepeats() > 1) ? (" Lv" + std::to_string(nextLvl)) : "") + "\"";
     }
   }
   s += "],\n";
@@ -2099,6 +2200,296 @@ void Runtime::exportBlackBox()
   std::fwrite(s.c_str(), 1, s.size(), f);
   std::fclose(f);
   MoveFileExA(tmpPath, "bwapi-data/write/blackbox.json", MOVEFILE_REPLACE_EXISTING);
+}
+
+void Runtime::captureMatchParticipants()
+{
+  BWAPI::Player self = BWAPI::Broodwar->self();
+  if (!self) return;
+  matchSelfName_ = self->getName();
+  matchSelfRace_ = raceToFull(self->getRace());
+  matchSelfRaceShort_ = raceToShort(self->getRace());
+  matchMapName_ = BWAPI::Broodwar->mapName();
+  matchParticipants_.clear();
+
+  for (BWAPI::Player p : BWAPI::Broodwar->getPlayers())
+  {
+    if (!p || p == self || p->isObserver() || p->isNeutral()) continue;
+    const bool ally = p->isAlly(self);
+    const bool enemy = p->isEnemy(self);
+    if (!ally && !enemy) continue;
+    MatchParticipant mp;
+    mp.playerId = p->getID();
+    mp.name = p->getName();
+    mp.raceShort = raceToShort(p->getRace());
+    mp.isAlly = ally;
+    matchParticipants_.push_back(mp);
+  }
+}
+
+void Runtime::updateParticipantRaces()
+{
+  for (size_t i = 0; i < matchParticipants_.size(); ++i)
+  {
+    MatchParticipant& mp = matchParticipants_[i];
+    if (mp.raceShort != "U") continue;
+    BWAPI::Player p = BWAPI::Broodwar->getPlayer(mp.playerId);
+    if (!p) continue;
+    std::string r = raceToShort(p->getRace());
+    if (r == "U")
+    {
+      for (auto& u : p->getUnits())
+      {
+        if (!u || !u->exists()) continue;
+        const std::string ur = raceToShort(u->getType().getRace());
+        if (ur != "U") { r = ur; break; }
+      }
+    }
+    if (r != "U") mp.raceShort = r;
+  }
+}
+
+void Runtime::recordMatchResult(bool isWinner)
+{
+  matchRecorded_ = true;
+  updateParticipantRaces();
+  if (matchSelfName_.empty()) return;
+
+  std::vector<MatchParticipant> allies;
+  std::vector<MatchParticipant> enemies;
+  for (size_t i = 0; i < matchParticipants_.size(); ++i)
+  {
+    if (matchParticipants_[i].isAlly) allies.push_back(matchParticipants_[i]);
+    else enemies.push_back(matchParticipants_[i]);
+  }
+  if (enemies.empty()) return;
+
+  const size_t myTeamCount = 1 + allies.size();
+  const size_t enemyTeamCount = enemies.size();
+  const std::string category = (myTeamCount == 1 && enemyTeamCount == 1)
+                                   ? "1v1"
+                                   : ((myTeamCount == 2 && enemyTeamCount == 2) ? "2v2" : "skirmish");
+
+  std::string myTeam;
+  for (size_t i = 0; i < allies.size(); ++i) myTeam += allies[i].raceShort;
+  myTeam += matchSelfRaceShort_;
+  std::string enemyTeam;
+  for (size_t i = 0; i < enemies.size(); ++i) enemyTeam += enemies[i].raceShort;
+
+  const std::string title = matchSelfName_ + "(" + matchSelfRace_ + ")";
+  BWAPI::Player self = BWAPI::Broodwar->self();
+  const int score = self ? (self->getUnitScore() + self->getBuildingScore() + self->getRazingScore()) : 0;
+  const int durationSec = static_cast<int>(bb_.seconds);
+
+  std::string line;
+  line.reserve(512);
+  line += "{";
+  line += "\"timestamp\":\"" + jsonEsc(isoTimestamp()) + "\",";
+  line += "\"playerId\":\"" + jsonEsc(matchSelfName_) + "\",";
+  line += "\"selfRace\":\"" + jsonEsc(matchSelfRace_) + "\",";
+  line += "\"selfRaceShort\":\"" + jsonEsc(matchSelfRaceShort_) + "\",";
+  line += "\"title\":\"" + jsonEsc(title) + "\",";
+  line += "\"map\":\"" + jsonEsc(matchMapName_) + "\",";
+  line += "\"durationSec\":" + std::to_string(durationSec) + ",";
+  line += "\"winner\":" + std::string(isWinner ? "true" : "false") + ",";
+  line += "\"category\":\"" + category + "\",";
+  line += "\"myTeam\":\"" + jsonEsc(myTeam) + "\",";
+  line += "\"enemyTeam\":\"" + jsonEsc(enemyTeam) + "\",";
+  line += "\"allies\":[";
+  for (size_t i = 0; i < allies.size(); ++i)
+  {
+    if (i) line += ",";
+    line += "{\"name\":\"" + jsonEsc(allies[i].name) + "\",\"race\":\"" + jsonEsc(allies[i].raceShort) + "\"}";
+  }
+  line += "],";
+  line += "\"enemies\":[";
+  for (size_t i = 0; i < enemies.size(); ++i)
+  {
+    if (i) line += ",";
+    line += "{\"name\":\"" + jsonEsc(enemies[i].name) + "\",\"race\":\"" + jsonEsc(enemies[i].raceShort) + "\"}";
+  }
+  line += "],";
+  line += "\"apmMode\":\"" + jsonEsc(apm_.mode()) + "\",";
+  line += "\"score\":" + std::to_string(score);
+  line += "}\n";
+
+  FILE* f = std::fopen(kMatchHistoryPath, "ab");
+  if (f)
+  {
+    std::fwrite(line.c_str(), 1, line.size(), f);
+    std::fclose(f);
+  }
+  rebuildMatchRecordsJson();
+  logLine("match recorded: " + title + " [" + category + "] " + myTeam + " vs " + enemyTeam +
+          " -> " + (isWinner ? "WIN" : "LOSS"));
+}
+
+void Runtime::rebuildMatchRecordsJson()
+{
+  std::string raw;
+  if (!readFileAll(kMatchHistoryPath, raw)) return;
+
+  struct WL { int w; int l; WL() : w(0), l(0) {} };
+  struct SkirmishRace { int w; int l; int pts; SkirmishRace() : w(0), l(0), pts(0) {} };
+  struct IdStats
+  {
+    std::string playerId;
+    std::string selfRace;
+    std::string selfRaceShort;
+    int soloW;
+    int soloL;
+    std::map<std::string, WL> soloMatchups;
+    int teamW;
+    int teamL;
+    std::map<std::string, WL> teamMatchups;
+    int skirW;
+    int skirL;
+    std::map<std::string, SkirmishRace> skirRaces;
+    IdStats() : soloW(0), soloL(0), teamW(0), teamL(0), skirW(0), skirL(0) {}
+  };
+
+  std::map<std::string, IdStats> byTitle;
+  size_t pos = 0;
+  while (pos < raw.size())
+  {
+    size_t nl = raw.find('\n', pos);
+    if (nl == std::string::npos) nl = raw.size();
+    std::string line = trim(raw.substr(pos, nl - pos));
+    pos = nl + 1;
+    if (line.empty()) continue;
+
+    std::string err;
+    Json row = Json::parse(line, &err);
+    if (!row.isObject()) continue;
+    const std::string title = row.get("title").asString();
+    if (title.empty()) continue;
+
+    IdStats& st = byTitle[title];
+    if (st.playerId.empty())
+    {
+      st.playerId = row.get("playerId").asString();
+      st.selfRace = row.get("selfRace").asString();
+      st.selfRaceShort = row.get("selfRaceShort").asString();
+      if (st.selfRaceShort.empty()) st.selfRaceShort = "T";
+    }
+    const bool win = row.get("winner").asBool(false);
+    const std::string cat = row.get("category").asString();
+    const Json& enemies = row.get("enemies");
+
+    if (cat == "1v1")
+    {
+      if (win) ++st.soloW; else ++st.soloL;
+      if (enemies.isArray() && enemies.size() > 0)
+      {
+        const std::string er = enemies.at(0).get("race").asString();
+        if (er == "T" || er == "Z" || er == "P")
+        {
+          WL& m = st.soloMatchups[st.selfRaceShort + "v" + er];
+          if (win) ++m.w; else ++m.l;
+        }
+      }
+    }
+    else if (cat == "2v2")
+    {
+      if (win) ++st.teamW; else ++st.teamL;
+      if (enemies.isArray())
+      {
+        for (size_t i = 0; i < enemies.size(); ++i)
+        {
+          const std::string er = enemies.at(i).get("race").asString();
+          if (er == "T" || er == "Z" || er == "P")
+          {
+            WL& m = st.teamMatchups[st.selfRaceShort + "v" + er];
+            if (win) ++m.w; else ++m.l;
+          }
+        }
+      }
+    }
+    else
+    {
+      if (win) ++st.skirW; else ++st.skirL;
+      if (enemies.isArray())
+      {
+        for (size_t i = 0; i < enemies.size(); ++i)
+        {
+          const std::string er = enemies.at(i).get("race").asString();
+          if (er == "T" || er == "Z" || er == "P")
+          {
+            SkirmishRace& sr = st.skirRaces[er];
+            if (win) { ++sr.w; ++sr.pts; }
+            else { ++sr.l; --sr.pts; }
+          }
+        }
+      }
+    }
+  }
+
+  std::string out;
+  out.reserve(4096);
+  out += "{\n  \"profiles\": [\n";
+  size_t idx = 0;
+  for (std::map<std::string, IdStats>::const_iterator it = byTitle.begin(); it != byTitle.end(); ++it, ++idx)
+  {
+    const IdStats& st = it->second;
+    static const char* kRaces[3] = { "T", "Z", "P" };
+    out += "    {\n";
+    out += "      \"title\": \"" + jsonEsc(it->first) + "\",\n";
+    out += "      \"playerId\": \"" + jsonEsc(st.playerId) + "\",\n";
+    out += "      \"selfRace\": \"" + jsonEsc(st.selfRace) + "\",\n";
+    out += "      \"selfRaceShort\": \"" + jsonEsc(st.selfRaceShort) + "\",\n";
+
+    out += "      \"solo1v1\": { \"wins\": " + std::to_string(st.soloW) +
+           ", \"losses\": " + std::to_string(st.soloL) + ", \"matchups\": { ";
+    for (int r = 0; r < 3; ++r)
+    {
+      const std::string mk = st.selfRaceShort + "v" + kRaces[r];
+      const std::map<std::string, WL>::const_iterator mit = st.soloMatchups.find(mk);
+      const int mw = (mit == st.soloMatchups.end()) ? 0 : mit->second.w;
+      const int ml = (mit == st.soloMatchups.end()) ? 0 : mit->second.l;
+      if (r) out += ", ";
+      out += "\"" + mk + "\": { \"wins\": " + std::to_string(mw) + ", \"losses\": " + std::to_string(ml) + " }";
+    }
+    out += " } },\n";
+
+    out += "      \"team2v2\": { \"wins\": " + std::to_string(st.teamW) +
+           ", \"losses\": " + std::to_string(st.teamL) + ", \"matchups\": { ";
+    for (int r = 0; r < 3; ++r)
+    {
+      const std::string mk = st.selfRaceShort + "v" + kRaces[r];
+      const std::map<std::string, WL>::const_iterator mit = st.teamMatchups.find(mk);
+      const int mw = (mit == st.teamMatchups.end()) ? 0 : mit->second.w;
+      const int ml = (mit == st.teamMatchups.end()) ? 0 : mit->second.l;
+      if (r) out += ", ";
+      out += "\"" + mk + "\": { \"wins\": " + std::to_string(mw) + ", \"losses\": " + std::to_string(ml) + " }";
+    }
+    out += " } },\n";
+
+    out += "      \"skirmish\": { \"wins\": " + std::to_string(st.skirW) +
+           ", \"losses\": " + std::to_string(st.skirL) + ", \"opponentRaces\": { ";
+    for (int r = 0; r < 3; ++r)
+    {
+      const std::string rk = kRaces[r];
+      const std::map<std::string, SkirmishRace>::const_iterator sit = st.skirRaces.find(rk);
+      const int sw = (sit == st.skirRaces.end()) ? 0 : sit->second.w;
+      const int sl = (sit == st.skirRaces.end()) ? 0 : sit->second.l;
+      const int sp = (sit == st.skirRaces.end()) ? 0 : sit->second.pts;
+      if (r) out += ", ";
+      out += "\"" + rk + "\": { \"wins\": " + std::to_string(sw) +
+             ", \"losses\": " + std::to_string(sl) +
+             ", \"points\": " + std::to_string(sp) + " }";
+    }
+    out += " } }\n";
+
+    out += (idx + 1 < byTitle.size()) ? "    },\n" : "    }\n";
+  }
+  out += "  ]\n}\n";
+
+  const char* tmpPath = "bwapi-data/write/match-records.json.tmp";
+  FILE* f = std::fopen(tmpPath, "wb");
+  if (!f) return;
+  std::fwrite(out.c_str(), 1, out.size(), f);
+  std::fclose(f);
+  MoveFileExA(tmpPath, kMatchRecordsPath, MOVEFILE_REPLACE_EXISTING);
 }
 
 // ---------------------------------------------------------------- Type helpers
@@ -2879,7 +3270,15 @@ bool Runtime::evalLeaf(const Json& n, Demand& out)
     const BWAPI::UpgradeType upg = BWAPI::UpgradeType::getType(name);
     if (upg != BWAPI::UpgradeTypes::Unknown && upg != BWAPI::UpgradeTypes::None)
     {
-      if (bb_.hasUpgrade(upg) || bb_.isUpgradingUpgrade(upg)) return false;
+      BWAPI::Player self = BWAPI::Broodwar->self();
+      const int curLvl = bb_.upgradeLevelOf(upg);
+      const int maxLvl = self ? std::min(upg.maxRepeats(), self->getMaxUpgradeLevel(upg)) : upg.maxRepeats();
+      if (maxLvl <= 0 || curLvl >= maxLvl || bb_.isUpgradingUpgrade(upg)) return false;
+      const int nextLvl = curLvl + 1;
+      const BWAPI::UnitType req = upg.whatsRequired(nextLvl);
+      if (req.isValid() && req != BWAPI::UnitTypes::None && req != BWAPI::UnitTypes::Unknown &&
+          countOwn(req, false) <= 0)
+        return false;
       // Do not spend resources upgrading until at least one unit that benefits from it exists.
       // Ignore workers when non-worker users exist (e.g. Terran_Infantry_Armor lists Terran_SCV).
       const BWAPI::UnitType::set& users = upg.whatUses();
@@ -2902,7 +3301,7 @@ bool Runtime::evalLeaf(const Json& n, Demand& out)
       out = Demand();
       out.kind = DemandKind::Research;
       out.upgrade = upg;
-      out.label = "research:" + name;
+      out.label = "research:" + name + ((maxLvl > 1) ? (" Lv" + std::to_string(nextLvl)) : "");
       return true;
     }
     warnOnce("prod:tech:" + name, "unknown tech/upgrade in research: " + name);
@@ -3007,7 +3406,7 @@ void Runtime::handleChatCommand(const std::string& raw)
     const int cur = apm_.currentApm(frame);
     logLine("chat command: apm -> " + apm_.mode() + " (" + std::to_string(cur) + "/" + capStr + ")");
     if (!BWAPI::Broodwar->isReplay())
-      BWAPI::Broodwar->sendTextEx(false, "[%s] APM: %d / %s (%s)", kAiName, cur, capStr.c_str(), apm_.mode().c_str());
+      BWAPI::Broodwar->sendTextEx(false, "[%s] APM: %d / %s (%s)", raceStrategy_->aiName(), cur, capStr.c_str(), apm_.mode().c_str());
     return;
   }
   if (low.size() > 4 && low.compare(0, 4, "apm ") == 0)

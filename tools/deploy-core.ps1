@@ -1,7 +1,7 @@
 param(
   [Parameter(Mandatory = $true)][string]$ClientDir,
   [string]$Configuration = "Release",
-  [string]$Plan = "coop_terran"
+  [string[]]$Plan = @("coop_terran", "coop_protoss", "coop_zerg")
 )
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
@@ -28,12 +28,15 @@ try {
   Write-Warning "DLL is locked (StarCraft still running?). New DLL copied to $pending - close the game and replace manually."
 }
 
-$srcPlan = Join-Path $root "plans\$Plan.json"
-if (Test-Path $srcPlan) {
-  Copy-Item -LiteralPath $srcPlan -Destination (Join-Path $plansDir "$Plan.json") -Force
-  Write-Host "Deployed plan -> $(Join-Path $plansDir "$Plan.json")"
-} else {
-  Write-Warning "Plan not found: $srcPlan"
+foreach ($name in $Plan) {
+  $srcPlan = Join-Path $root "plans\$name.json"
+  if (Test-Path -LiteralPath $srcPlan) {
+    $destPlan = Join-Path $plansDir "$name.json"
+    Copy-Item -LiteralPath $srcPlan -Destination $destPlan -Force
+    Write-Host "Deployed plan -> $destPlan"
+  } else {
+    Write-Warning "Plan not found: $srcPlan"
+  }
 }
 
 $ini = Join-Path $ClientDir "bwapi-data\bwapi.ini"

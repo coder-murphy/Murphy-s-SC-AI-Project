@@ -14,6 +14,7 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromSeconds(3) };
     private string? _clientDir;
     private HudWindow? _hud;
+    private RecordsWindow? _records;
     private bool _initializing = true;
     private string _apmMode = "pro";
     private int _apmCap = 550;
@@ -196,6 +197,7 @@ public partial class MainWindow : Window
             if (Directory.Exists(Path.Combine(_clientDir, "bwapi-data")))
                 WriteRuntimeConfig(_clientDir, out _);
             _hud?.UpdateClientDir(_clientDir);
+            _records?.UpdateClientDir(_clientDir);
             RefreshState();
         }
     }
@@ -261,9 +263,12 @@ public partial class MainWindow : Window
                 File.Copy(dll, destDll + ".new", overwrite: true);
                 dllPending = true;
             }
-            var plan = Path.Combine(repo, "plans", "coop_terran.json");
-            if (File.Exists(plan))
-                File.Copy(plan, Path.Combine(plansDir, "coop_terran.json"), overwrite: true);
+            foreach (var file in new[] { "coop_terran.json", "coop_protoss.json", "coop_zerg.json" })
+            {
+                var plan = Path.Combine(repo, "plans", file);
+                if (File.Exists(plan))
+                    File.Copy(plan, Path.Combine(plansDir, file), overwrite: true);
+            }
 
             WriteRuntimeConfig(dir, out var cfgErr);
 
@@ -348,6 +353,23 @@ public partial class MainWindow : Window
             _hud.Activate();
         }
         StatusText.Text = "已打开侧边态势窗（首次打开自动贴靠星际右侧，不会跟随游戏移动；可点右上角图标手动重新贴靠）。";
+    }
+
+    private void OpenRecords_Click(object sender, RoutedEventArgs e)
+    {
+        if (!TryGetClientDir(out var dir)) return;
+        if (_records == null || !_records.IsLoaded)
+        {
+            _records = new RecordsWindow(dir) { Owner = this };
+            _records.Closed += (_, _) => _records = null;
+            _records.Show();
+        }
+        else
+        {
+            _records.UpdateClientDir(dir);
+            _records.Activate();
+        }
+        StatusText.Text = "已打开战绩胜负表（按 Id(种族) 统计 1v1 / 团体战 2v2 / 遭遇战）。";
     }
 
     private static bool IsLocalPortOpen(int port, int timeoutMs = 150)

@@ -170,6 +170,7 @@ struct PlayerState
   std::map<int, int> doneCount;  // UnitType id -> completed count only
   std::set<int> techDone;        // completed TechType ids
   std::set<int> upgradeDone;     // UpgradeType ids with level > 0
+  std::map<int, int> upgradeLevel;  // UpgradeType id -> current completed level (1..3)
   std::set<int> researchingTechs;
   std::set<int> upgradingUpgrades;
   std::vector<BWAPI::Unit> combatUnits;         // completed own combat units
@@ -212,6 +213,11 @@ struct PlayerState
   bool hasTech(BWAPI::TechType t) const { return techDone.find(t.getID()) != techDone.end(); }
   bool isResearchingTech(BWAPI::TechType t) const { return researchingTechs.find(t.getID()) != researchingTechs.end(); }
   bool hasUpgrade(BWAPI::UpgradeType u) const { return upgradeDone.find(u.getID()) != upgradeDone.end(); }
+  int upgradeLevelOf(BWAPI::UpgradeType u) const
+  {
+    const std::map<int, int>::const_iterator it = upgradeLevel.find(u.getID());
+    return it == upgradeLevel.end() ? 0 : it->second;
+  }
   bool isUpgradingUpgrade(BWAPI::UpgradeType u) const { return upgradingUpgrades.find(u.getID()) != upgradingUpgrades.end(); }
 
   PlayerState();
@@ -296,6 +302,21 @@ public:
   int forwardAnchorFrame_;
   int forwardScvId_;
 
+  struct MatchParticipant
+  {
+    int playerId;
+    std::string name;
+    std::string raceShort;  // "T", "Z", "P", or "U"
+    bool isAlly;
+    MatchParticipant() : playerId(-1), isAlly(false) {}
+  };
+  std::string matchSelfName_;
+  std::string matchSelfRace_;       // "Terran" / "Zerg" / "Protoss" / "Unknown"
+  std::string matchSelfRaceShort_;  // "T" / "Z" / "P" / "U"
+  std::string matchMapName_;
+  std::vector<MatchParticipant> matchParticipants_;
+  bool matchRecorded_;
+
   // Opening worker scouts (7 workers: 1 scout; >6-player maps at 10 workers: 2nd scout).
   struct OpeningScout
   {
@@ -364,6 +385,10 @@ private:
   void ensureGroundDistFromMain(const BWAPI::TilePosition& origin);
   void exportStateSnapshot();
   void exportBlackBox();
+  void captureMatchParticipants();
+  void updateParticipantRaces();
+  void recordMatchResult(bool isWinner);
+  void rebuildMatchRecordsJson();
   void resetRuntime();
 
   // evaluators

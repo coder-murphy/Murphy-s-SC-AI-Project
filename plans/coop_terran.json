@@ -13,7 +13,7 @@
     "expansion": 35,
     "tech": 50,
     "army": 55,
-    "aggression": 30,
+    "aggression": 45,
     "defense": 55,
     "support": 85
   },
@@ -63,15 +63,15 @@
         "cond": {
           "type": "all",
           "conds": [
-            { "type": "gameSecondsAtLeast", "value": 360 },
+            { "type": "gameSecondsAtLeast", "value": 300 },
             {
               "type": "any",
               "conds": [
                 { "type": "operationalBasesAtLeast", "count": 2, "minWorkers": 10 },
-                { "type": "gameSecondsAtLeast", "value": 600 }
+                { "type": "gameSecondsAtLeast", "value": 480 }
               ]
             },
-            { "type": "armySupplyAtLeast", "value": { "weight": "aggression", "min": 32, "max": 52 } }
+            { "type": "armySupplyAtLeast", "value": { "weight": "aggression", "min": 24, "max": 42 } }
           ]
         },
         "then": [
@@ -80,7 +80,7 @@
             "type": "order",
             "kind": "attack",
             "target": "enemyBase",
-            "minArmySupply": { "weight": "aggression", "min": 32, "max": 52 }
+            "minArmySupply": { "weight": "aggression", "min": 24, "max": 42 }
           }
         ]
       },
@@ -232,7 +232,9 @@
                   ]
                 }
               },
-              { "type": "research", "tech": "Charon_Boosters" }
+              { "type": "research", "tech": "Charon_Boosters" },
+              { "type": "research", "tech": "Terran_Ship_Weapons" },
+              { "type": "research", "tech": "Terran_Ship_Plating" }
             ]
           }
         ]
@@ -261,6 +263,8 @@
                 "tech": "Titan_Reactor",
                 "when": { "type": "ownCountAtLeast", "unit": "Terran_Science_Vessel", "value": 3, "includePending": false }
               },
+              { "type": "research", "tech": "Terran_Ship_Plating" },
+              { "type": "research", "tech": "Terran_Ship_Weapons" },
               {
                 "type": "if",
                 "cond": { "type": "enemyRaceIs", "race": "Zerg" },
@@ -776,7 +780,7 @@
                 "type": "buildBuilding",
                 "building": "Terran_Bunker",
                 "count": 3,
-                "when": { "type": "ownCountAtLeast", "unit": "Terran_Command_Center", "value": 2, "includePending": false }
+                "when": { "type": "ownCountAtLeast", "unit": "Terran_Command_Center", "value": 2, "includePending": true }
               },
               {
                 "type": "buildBuilding",
@@ -785,7 +789,7 @@
                 "when": {
                   "type": "all",
                   "conds": [
-                    { "type": "ownCountAtLeast", "unit": "Terran_Command_Center", "value": 2, "includePending": false },
+                    { "type": "ownCountAtLeast", "unit": "Terran_Command_Center", "value": 2, "includePending": true },
                     { "type": "armySupplyAtLeast", "value": 18 }
                   ]
                 }
@@ -794,13 +798,13 @@
                 "type": "buildBuilding",
                 "building": "Terran_Bunker",
                 "count": 6,
-                "when": { "type": "ownCountAtLeast", "unit": "Terran_Command_Center", "value": 3, "includePending": false }
+                "when": { "type": "ownCountAtLeast", "unit": "Terran_Command_Center", "value": 3, "includePending": true }
               },
               {
                 "type": "buildBuilding",
                 "building": "Terran_Bunker",
                 "count": 8,
-                "when": { "type": "ownCountAtLeast", "unit": "Terran_Command_Center", "value": 4, "includePending": false }
+                "when": { "type": "ownCountAtLeast", "unit": "Terran_Command_Center", "value": 4, "includePending": true }
               },
               {
                 "type": "buildBuilding",
@@ -834,7 +838,7 @@
                   "type": "all",
                   "conds": [
                     { "type": "ownCountAtLeast", "unit": "Terran_Command_Center", "value": 2, "includePending": true },
-                    { "type": "armySupplyAtLeast", "value": 12 }
+                    { "type": "armySupplyAtLeast", "value": 10 }
                   ]
                 }
               },
@@ -852,7 +856,7 @@
                   "type": "all",
                   "conds": [
                     { "type": "ownCountAtLeast", "unit": "Terran_Engineering_Bay", "value": 1, "includePending": false },
-                    { "type": "ownCountAtLeast", "unit": "Terran_Command_Center", "value": 2, "includePending": false }
+                    { "type": "ownCountAtLeast", "unit": "Terran_Command_Center", "value": 2, "includePending": true }
                   ]
                 }
               },
@@ -864,7 +868,7 @@
                   "type": "all",
                   "conds": [
                     { "type": "ownCountAtLeast", "unit": "Terran_Engineering_Bay", "value": 1, "includePending": false },
-                    { "type": "ownCountAtLeast", "unit": "Terran_Command_Center", "value": 3, "includePending": false }
+                    { "type": "ownCountAtLeast", "unit": "Terran_Command_Center", "value": 3, "includePending": true }
                   ]
                 }
               },
@@ -876,7 +880,58 @@
                   "type": "all",
                   "conds": [
                     { "type": "ownCountAtLeast", "unit": "Terran_Engineering_Bay", "value": 1, "includePending": false },
-                    { "type": "ownCountAtLeast", "unit": "Terran_Command_Center", "value": 4, "includePending": false }
+                    { "type": "ownCountAtLeast", "unit": "Terran_Command_Center", "value": 4, "includePending": true }
+                  ]
+                }
+              },
+              {
+                "type": "buildBuilding",
+                "building": "Terran_Missile_Turret",
+                "count": 5,
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    { "type": "ownCountAtLeast", "unit": "Terran_Engineering_Bay", "value": 1, "includePending": false },
+                    { "type": "armySupplyAtLeast", "value": 14 }
+                  ]
+                }
+              },
+              {
+                "type": "buildBuilding",
+                "building": "Terran_Missile_Turret",
+                "count": 10,
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    { "type": "ownCountAtLeast", "unit": "Terran_Engineering_Bay", "value": 1, "includePending": false },
+                    { "type": "ownCountAtLeast", "unit": "Terran_Command_Center", "value": 2, "includePending": true },
+                    { "type": "armySupplyAtLeast", "value": 18 }
+                  ]
+                }
+              },
+              {
+                "type": "buildBuilding",
+                "building": "Terran_Missile_Turret",
+                "count": 15,
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    { "type": "ownCountAtLeast", "unit": "Terran_Engineering_Bay", "value": 1, "includePending": false },
+                    { "type": "ownCountAtLeast", "unit": "Terran_Command_Center", "value": 3, "includePending": true },
+                    { "type": "armySupplyAtLeast", "value": 22 }
+                  ]
+                }
+              },
+              {
+                "type": "buildBuilding",
+                "building": "Terran_Missile_Turret",
+                "count": 20,
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    { "type": "ownCountAtLeast", "unit": "Terran_Engineering_Bay", "value": 1, "includePending": false },
+                    { "type": "ownCountAtLeast", "unit": "Terran_Command_Center", "value": 4, "includePending": true },
+                    { "type": "armySupplyAtLeast", "value": 28 }
                   ]
                 }
               },
@@ -1301,7 +1356,9 @@
               { "type": "research", "tech": "Terran_Infantry_Weapons" },
               { "type": "research", "tech": "Terran_Infantry_Armor" },
               { "type": "research", "tech": "Terran_Vehicle_Weapons" },
-              { "type": "research", "tech": "Terran_Vehicle_Plating" }
+              { "type": "research", "tech": "Terran_Vehicle_Plating" },
+              { "type": "research", "tech": "Terran_Ship_Weapons" },
+              { "type": "research", "tech": "Terran_Ship_Plating" }
             ]
           }
         ]

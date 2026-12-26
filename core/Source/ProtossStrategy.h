@@ -16,6 +16,7 @@ public:
   ProtossStrategy();
 
   const char* raceName() const override { return "protoss"; }
+  const char* aiName() const override { return "GPT Thuban"; }
   void reset() override;
 
   int countEquivalentUnits(const PlayerState& st, BWAPI::UnitType type, bool includePending) const override { (void)st; (void)type; (void)includePending; return 0; }

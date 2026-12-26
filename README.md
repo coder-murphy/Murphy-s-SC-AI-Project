@@ -76,7 +76,7 @@ flowchart LR
 | --- | --- |
 | `core/` | C++ BWAPI `AIModule` DLL 工程（`ScAiModule.vcxproj`、`Source/`）：零依赖 JSON 解析、双树求值、5 通道执行器、三族策略工厂、建筑学选址、残楼续建、黑匣子日志。 |
 | `contract/` | 单一事实源：`plan.schema.json`、`blocks.json`、`runtime-contract.md`。 |
-| `plans/` | 示例方案（`coop_terran.json` 等，可由编辑器直接读写）。 |
+| `plans/` | 三族合作方案，可在编辑器中切换 [人族](plans/coop_terran.json)、[神族](plans/coop_protoss.json) 和 [虫族](plans/coop_zerg.json)。 |
 | `editor/` | Vite + React + TypeScript + Ajv Web 积木编辑器（含本地原子写入与遥测中间件）。 |
 | `configurator/` | WPF + MaterialDesignThemes 5.4 桌面配置器（`net11.0-windows`）：选择客户端目录、部署 DLL 与方案、启动 Chaoslauncher、实时监控面板。 |
 | `tools/` | PowerShell 脚本：`build-core.ps1`、`deploy-core.ps1`、`start-editor.ps1`。 |
@@ -98,7 +98,9 @@ powershell -ExecutionPolicy Bypass -File tools\build-core.ps1
 powershell -ExecutionPolicy Bypass -File tools\deploy-core.ps1 -ClientDir "C:\Path\To\Your\StarCraft"
 ```
 
-客户端目录须为包含 `bwapi-data/` 与 `Chaoslauncher.exe` 的 **StarCraft 1.16.1 + BWAPI** 目录。脚本会复制 `core/Release/Mph.StarCraft1.AIProject.dll` → `bwapi-data/AI/`、`plans/coop_terran.json` → `bwapi-data/AI/plans/`，并更新 `bwapi.ini`（原文件备份为 `bwapi.ini.bak`）。
+客户端目录须为包含 `bwapi-data/` 与 `Chaoslauncher.exe` 的 **StarCraft 1.16.1 + BWAPI** 目录。脚本和桌面配置器默认将 DLL 复制到 `bwapi-data/AI/`，将三族合作方案复制到 `bwapi-data/AI/plans/`，并按需更新 `bwapi.ini`（备份为 `bwapi.ini.bak`）。如果只想部署神族方案和 DLL，可给脚本加上 `-Plan coop_protoss`。
+
+开局会按 AI 自己的种族选择方案。**神族**默认先用狂热者和龙骑守家，6 战斗人口起准备机械台和侦测器，10 战斗人口且有 14 个探机时准备开二矿。双矿后出电兵研究心灵风暴，三矿后扩至八兵营，有 4 名已完成的电兵且风暴研究完成时才尝试合体。遇到敌方空军会补光子炮和龙骑，敌方空军达到 6 人口且己方有 16 个探机时加星门和海盗船。
 
 运行时输出文件（位于 `bwapi-data/write/`）：
 - `scai.log` — 带时间戳的状态/模式/指令/异常日志

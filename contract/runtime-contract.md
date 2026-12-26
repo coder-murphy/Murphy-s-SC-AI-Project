@@ -6,10 +6,10 @@
 |---|---|
 | `contract/plan.schema.json` | 一套方案的 JSON Schema（draft 2020-12） |
 | `contract/blocks.json` | 积木目录：权重/预设/模式/首批 35 个积木，GUI 据此渲染 |
-| `plans/coop_terran.json` | 示例方案（人族合作助手） |
+| `plans/coop_terran.json`、`plans/coop_protoss.json`、`plans/coop_zerg.json` | 人族、神族、虫族合作助手 |
 | `contract/runtime-contract.md` | 本文件：语义 + 评估循环伪代码 |
 
-部署时：方案放在客户端根目录 `bwapi-data/AI/plans/<name>.json`，运行时默认加载 `coop_terran.json`（可在 `meta` 或聊天指令里改）。
+方案放在客户端根目录 `bwapi-data/AI/plans/<name>.json`。开局按己方种族策略的 `raceName()` 加载 `coop_<race>.json`。对局中输入 `plan <name>` 可切换方案，输入 `reload` 可重读当前文件。
 
 ---
 
@@ -74,7 +74,7 @@ actionGap   : 2 帧（同一 Demand 两次落地尝试的最小间隔）
 orderGap    : 12 帧（同一 Order 两次下令的最小间隔）
 
 onStart():
-  loadPlan("bwapi-data/AI/plans/coop_terran.json")   // 失败则 log 并保持空方案（树都返回 WAIT）
+  loadPlan("bwapi-data/AI/plans/coop_" + raceStrategy.raceName() + ".json")
   bb.reset()                                          // mode="develop", order=none, vars={}
   exec.reset()
 
@@ -528,7 +528,7 @@ exec.tick():
   - **以退为进弹性防御（`StrikePhase::Retreat`）**：前线突击队局部兵力明显劣势（`敌 >= 8 且 敌 > 友(含盟友) * 1.35`）时，沿高地步退回防至最近地堡/雷区/守卫点并汇合增援（3s 迟滞防抖）；家里防守严重劣势（`> 1.4x`）时主动退守地堡后 `3` 格（无地堡且 `> 1.85x` 则退守主矿高地坡）；撤退期间前线坦克若敌近至 `7` 格内自动收炮后撤、雷车继续甩尾埋雷迟滞。
 - 聊天：`onSendText` 里 `reload`、`plan <name>`、`apm ...` 为命令；其余文本与 `onReceiveText`（来自自己或盟友）解析为 `playerOrder`（60 秒过期）——ASCII 关键词 `attack/go`、`defend/come back`、`follow`、`hold/stop`、`assist/help`，以及 GBK 编码的中文关键词（进攻/回来/防守/跟我/停/协防）。
 - 日志：`bwapi-data/write/scai.log`（plan loaded、mode/order 变更、playerOrder、game end、player left）；`bwapi-data/write/plan-errors.log`（缺失/解析失败/未知积木，按 key 去重）。
-- 部署：`bwapi-data/AI/Mph.StarCraft1.AIProject.dll`；方案 `bwapi-data/AI/plans/coop_terran.json`（来自 `plans/coop_terran.json`）；`bwapi-data/bwapi.ini` 的 `[ai] ai` 指向 `bwapi-data/AI/Mph.StarCraft1.AIProject.dll`（原值备份在 `bwapi-data/bwapi.ini.bak`）。
+- 默认部署会将三族合作方案复制到 `bwapi-data/AI/plans/`，并将 `bwapi-data/bwapi.ini` 的 `[ai] ai` 指向 `bwapi-data/AI/Mph.StarCraft1.AIProject.dll`（原值备份在 `bwapi-data/bwapi.ini.bak`）。
 
 构建与部署命令（BuildTools 2022，Release|Win32）：
 

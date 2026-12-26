@@ -166,18 +166,16 @@ void Executor::tick(Runtime& rt)
       b.countDone(BWAPI::UnitTypes::Protoss_Robotics_Facility) +
       b.countDone(BWAPI::UnitTypes::Protoss_Stargate);
   const int ownDepots = rt.countOwn(self->getRace().getResourceDepot(), true);
-  int completedDepots = 0;
-  for (auto& u : self->getUnits())
-    if (u && u->exists() && u->getType().isResourceDepot() && u->isCompleted()) ++completedDepots;
   const bool trainIsCombat = hasDemand_[ChTrain] && demand_[ChTrain].kind == DemandKind::TrainUnit &&
                              demand_[ChTrain].unit.isValid() && !demand_[ChTrain].unit.isWorker();
   const bool protectFirstTroops = hasBasicCombatProd && trainIsCombat && (b.armySupply < 4.0);
   const bool needSupplyBuild = hasDemand_[ChBuild] && demand_[ChBuild].label == "ensureSupply";
+  const int essentialTurretsPerBase = (b.enemyAirSupplyPeak >= 2.0) ? 5 : 4;
   const bool turretNeedForBases =
       hasDemand_[ChBuild] &&
       demand_[ChBuild].unit == BWAPI::UnitTypes::Terran_Missile_Turret &&
       (b.enemyAirSupplyPeak >= 2.0 ||
-       b.countAll(BWAPI::UnitTypes::Terran_Missile_Turret) < completedDepots * 3);
+       b.countAll(BWAPI::UnitTypes::Terran_Missile_Turret) < ownDepots * essentialTurretsPerBase);
   const bool buildIsEssential =
       !hasDemand_[ChBuild] ||
       needSupplyBuild ||
@@ -247,8 +245,9 @@ void Executor::tick(Runtime& rt)
     }
     else if (rd.upgrade != BWAPI::UpgradeTypes::None && rd.upgrade != BWAPI::UpgradeTypes::Unknown)
     {
+      const int maxLvl = std::min(rd.upgrade.maxRepeats(), self->getMaxUpgradeLevel(rd.upgrade));
       const int lvl = self->getUpgradeLevel(rd.upgrade) + 1;
-      if (self->gas() + 30 >= rd.upgrade.gasPrice(lvl))
+      if (lvl <= maxLvl && self->gas() + 30 >= rd.upgrade.gasPrice(lvl))
       {
         if (reserveResearchM) trainReserveM += rd.upgrade.mineralPrice(lvl);
         trainReserveG += rd.upgrade.gasPrice(lvl);
@@ -297,9 +296,13 @@ void Executor::tick(Runtime& rt)
       }
       else if (rd.upgrade != BWAPI::UpgradeTypes::None && rd.upgrade != BWAPI::UpgradeTypes::Unknown)
       {
+        const int maxLvl = std::min(rd.upgrade.maxRepeats(), self->getMaxUpgradeLevel(rd.upgrade));
         const int lvl = self->getUpgradeLevel(rd.upgrade) + 1;
-        reqM = rd.upgrade.mineralPrice(lvl);
-        reqG = rd.upgrade.gasPrice(lvl);
+        if (lvl <= maxLvl)
+        {
+          reqM = rd.upgrade.mineralPrice(lvl);
+          reqG = rd.upgrade.gasPrice(lvl);
+        }
       }
       if (self->minerals() - pendM - expandReserveM - buildReserveM < reqM ||
           self->gas() - pendG - buildReserveG < reqG) continue;
@@ -1793,8 +1796,14 @@ bool tryResearch(Runtime& rt, const Demand& d)
 
   if (d.upgrade != BWAPI::UpgradeTypes::None && d.upgrade != BWAPI::UpgradeTypes::Unknown)
   {
-    if (self->getUpgradeLevel(d.upgrade) > 0 || self->isUpgrading(d.upgrade)) return true;
-    const int lvl = self->getUpgradeLevel(d.upgrade) + 1;
+    const int curLvl = self->getUpgradeLevel(d.upgrade);
+    const int maxLvl = std::min(d.upgrade.maxRepeats(), self->getMaxUpgradeLevel(d.upgrade));
+    if (maxLvl <= 0 || curLvl >= maxLvl || self->isUpgrading(d.upgrade)) return true;
+    const int lvl = curLvl + 1;
+    const BWAPI::UnitType req = d.upgrade.whatsRequired(lvl);
+    if (req.isValid() && req != BWAPI::UnitTypes::None && req != BWAPI::UnitTypes::Unknown &&
+        rt.countOwn(req, false) <= 0)
+      return false;
     if (self->minerals() - pendM < d.upgrade.mineralPrice(lvl) || self->gas() - pendG < d.upgrade.gasPrice(lvl)) return false;
     const BWAPI::UnitType producer = d.upgrade.whatUpgrades();
     if (!producer.isValid()) return false;
@@ -2033,7 +2042,7 @@ BWAPI::Position computeHomeGuardPos(Runtime& rt)
       double bestScore = -1e18;
       for (auto& u : self->getUnits())
       {
-        if (!u || !u->exists() || !u->isCompleted() || !u->getType().isResourceDepot()) continue;
+        if (!u || !u->exists() || !u->getType().isResourceDepot()) continue;
         const BWAPI::TilePosition utp = u->getTilePosition();
         if (!utp.isValid()) continue;
         const BWAPI::Position dp = baseCenter(utp);
@@ -2303,13 +2312,25 @@ void issueArmyOrder(Runtime& rt, const Order& o)
     double reserveSupply = sumSupply(reserveUnits);
     BWAPI::Position strikeCenter = centerOfUnits(strikeUnits);
 
-    // 1) Initial wave launch once a cohesive force is ready (retaining a small 2nd-base guard).
-    const double launchThreshold = std::max(o.minArmySupply, 26.0);
+    // 1) Initial wave launch once a cohesive field force is ready.
+    //    Account for Marines garrisoned in Bunkers and autonomous map-control/air wings so
+    //    field reserveSupply never deadlocks behind o.minArmySupply.
+    const double launchThreshold = std::max(18.0, o.minArmySupply - 8.0);
     if (strikeUnits.empty() && reserveSupply + 1e-6 >= launchThreshold)
     {
       std::set<int> keepHomeIds;
-      if (b.ownDepotPos.size() >= 2 && reserveSupply >= 28.0 && guardPos.isValid())
+      if (b.ownDepotPos.size() >= 2 && reserveSupply >= 22.0 && guardPos.isValid())
       {
+        int mannedGuardBunkers = 0;
+        for (auto& f : self->getUnits())
+        {
+          if (!f || !f->exists() || !f->isCompleted()) continue;
+          if (f->getType() == BWAPI::UnitTypes::Terran_Bunker &&
+              !f->getLoadedUnits().empty() &&
+              f->getDistance(guardPos) <= 16 * 32)
+            ++mannedGuardBunkers;
+        }
+        const double keepCap = (mannedGuardBunkers >= 1) ? 2.5 : 5.0;
         double keptSupply = 0.0;
         // Prefer retaining 1 Siege Tank plus closest Marines/Vultures as mobile natural guard.
         std::vector<BWAPI::Unit> candidates = reserveUnits;
@@ -2322,10 +2343,10 @@ void issueArmyOrder(Runtime& rt, const Order& o)
           if (aRank != cRank) return aRank > cRank;
           return a->getDistance(guardPos) < c->getDistance(guardPos);
         });
-        for (size_t i = 0; i < candidates.size() && keptSupply < 6.0; ++i)
+        for (size_t i = 0; i < candidates.size() && keptSupply < keepCap; ++i)
         {
           const double us = static_cast<double>(candidates[i]->getType().supplyRequired()) * 0.5;
-          if (keptSupply + us <= 6.5)
+          if (keptSupply + us <= keepCap + 0.5)
           {
             keepHomeIds.insert(candidates[i]->getID());
             keptSupply += us;

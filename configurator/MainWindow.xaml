@@ -135,6 +135,13 @@
                                     <TextBlock Margin="8,0,0,0" Text="可视化编辑器" />
                                 </StackPanel>
                             </Button>
+                            <Button Margin="0,0,10,8" Style="{StaticResource MaterialDesignOutlinedButton}" Click="OpenRecords_Click"
+                                    ToolTip="查看各 AI ID 的 1v1 / 团体战 / 遭遇战 胜负统计表">
+                                <StackPanel Orientation="Horizontal">
+                                    <materialDesign:PackIcon Kind="TrophyOutline" VerticalAlignment="Center" />
+                                    <TextBlock Margin="8,0,0,0" Text="战绩胜负表" />
+                                </StackPanel>
+                            </Button>
                         </WrapPanel>
 
                         <TextBlock x:Name="StatusText" Margin="0,16,0,0" Foreground="#A5D6A7" FontSize="12"

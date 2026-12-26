@@ -570,7 +570,7 @@ BWAPI::TilePosition TerranStrategy::findBunkerTile(const Runtime& rt) const
     const BWAPI::UnitType ut = u->getType();
     const BWAPI::TilePosition tp = u->getTilePosition();
     if (!tp.isValid()) continue;
-    if (ut.isResourceDepot() && u->isCompleted()) depots.push_back(tp);
+    if (ut.isResourceDepot()) depots.push_back(tp);
     else if (ut == BWAPI::UnitTypes::Terran_Bunker) bunkers.push_back(tp);
     else if (ut == BWAPI::UnitTypes::Terran_Factory)
     {
@@ -582,7 +582,16 @@ BWAPI::TilePosition TerranStrategy::findBunkerTile(const Runtime& rt) const
   {
     const Runtime::PendingBuild& pb = rt.pendingBuilds_[i];
     if (!pb.tile.isValid()) continue;
-    if (pb.type == BWAPI::UnitTypes::Terran_Bunker) bunkers.push_back(pb.tile);
+    if (pb.type.isResourceDepot())
+    {
+      bool dup = false;
+      for (size_t k = 0; k < depots.size(); ++k)
+      {
+        if (tileDist(depots[k], pb.tile) <= 2.0) { dup = true; break; }
+      }
+      if (!dup) depots.push_back(pb.tile);
+    }
+    else if (pb.type == BWAPI::UnitTypes::Terran_Bunker) bunkers.push_back(pb.tile);
     else if (pb.type == BWAPI::UnitTypes::Terran_Factory)
     {
       factoryExits.push_back(GuardBox{ pb.tile.x - 2, pb.tile.y, pb.tile.x, pb.tile.y + pb.type.tileHeight() });
@@ -592,8 +601,8 @@ BWAPI::TilePosition TerranStrategy::findBunkerTile(const Runtime& rt) const
   }
   if (depots.empty()) return BWAPI::TilePositions::None;
 
-  // Assign each Bunker to its single nearest completed depot (prevents Main & Natural from
-  // double-counting each other's Bunkers) and prioritize expansions with < 2 Bunkers first.
+  // Assign each Bunker to its single nearest depot (completed, in-construction, or pending)
+  // and prioritize expansions with < 2 Bunkers first.
   std::vector<int> bunkerCounts(depots.size(), 0);
   for (size_t k = 0; k < bunkers.size(); ++k)
   {
@@ -778,7 +787,7 @@ BWAPI::TilePosition TerranStrategy::findTurretTile(const Runtime& rt) const
     const BWAPI::UnitType ut = u->getType();
     const BWAPI::TilePosition tp = u->getTilePosition();
     if (!tp.isValid()) continue;
-    if (ut.isResourceDepot() && u->isCompleted()) depots.push_back(tp);
+    if (ut.isResourceDepot()) depots.push_back(tp);
     else if (ut == BWAPI::UnitTypes::Terran_Missile_Turret) turrets.push_back(tp);
     else if (ut == BWAPI::UnitTypes::Terran_Bunker) bunkers.push_back(tp);
     else if (ut == BWAPI::UnitTypes::Terran_Factory)
@@ -791,7 +800,16 @@ BWAPI::TilePosition TerranStrategy::findTurretTile(const Runtime& rt) const
   {
     const Runtime::PendingBuild& pb = rt.pendingBuilds_[i];
     if (!pb.tile.isValid()) continue;
-    if (pb.type == BWAPI::UnitTypes::Terran_Missile_Turret) turrets.push_back(pb.tile);
+    if (pb.type.isResourceDepot())
+    {
+      bool dup = false;
+      for (size_t k = 0; k < depots.size(); ++k)
+      {
+        if (tileDist(depots[k], pb.tile) <= 2.0) { dup = true; break; }
+      }
+      if (!dup) depots.push_back(pb.tile);
+    }
+    else if (pb.type == BWAPI::UnitTypes::Terran_Missile_Turret) turrets.push_back(pb.tile);
     else if (pb.type == BWAPI::UnitTypes::Terran_Bunker) bunkers.push_back(pb.tile);
     else if (pb.type == BWAPI::UnitTypes::Terran_Factory)
     {
@@ -802,8 +820,8 @@ BWAPI::TilePosition TerranStrategy::findTurretTile(const Runtime& rt) const
   }
   if (depots.empty()) return BWAPI::TilePositions::None;
 
-  // Assign each Turret to its single nearest completed depot (prevents double-counting
-  // between close Main & Natural bases) and prefer least-protected expansions first.
+  // Assign each Turret to its single nearest depot (completed, in-construction, or pending)
+  // so no single base double-counts or hogs Turrets before others reach 4-6.
   std::vector<int> turretCounts(depots.size(), 0);
   for (size_t k = 0; k < turrets.size(); ++k)
   {
@@ -821,9 +839,11 @@ BWAPI::TilePosition TerranStrategy::findTurretTile(const Runtime& rt) const
   std::vector<DepotInfo> ordered;
   for (size_t i = 0; i < depots.size(); ++i)
   {
+    if (turretCounts[i] >= 6) continue;
     const bool isExp = st.selfBase.isValid() && tileDist(depots[i], st.selfBase) > 8.0;
     ordered.push_back(DepotInfo{ depots[i], turretCounts[i], isExp });
   }
+  if (ordered.empty()) return BWAPI::TilePositions::None;
   std::sort(ordered.begin(), ordered.end(), [](const DepotInfo& a, const DepotInfo& b)
   {
     if (a.nearTurrets != b.nearTurrets) return a.nearTurrets < b.nearTurrets;
@@ -873,7 +893,7 @@ BWAPI::TilePosition TerranStrategy::findTurretTile(const Runtime& rt) const
         const int ty = dp.y + dy;
         if (tx < 2 || ty < 2 || tx + tw >= mw - 2 || ty + th >= mh - 2) continue;
         const int edgeDist = std::min(std::min(tx, ty), std::min(mw - tw - tx, mh - th - ty));
-        if (edgeDist < 4) continue;  // avoid map-edge corners where drops rarely route
+        if (edgeDist < 3) continue;  // avoid map-edge corners where drops rarely route
 
         const double cx = tx + tw * 0.5;
         const double cy = ty + th * 0.5;
@@ -893,7 +913,7 @@ BWAPI::TilePosition TerranStrategy::findTurretTile(const Runtime& rt) const
 
         bool turretClose = false;
         for (size_t k = 0; k < turrets.size(); ++k)
-          if (tileDist(turrets[k], BWAPI::TilePosition(tx, ty)) < 4.2) { turretClose = true; break; }
+          if (tileDist(turrets[k], BWAPI::TilePosition(tx, ty)) < 3.6) { turretClose = true; break; }
         if (turretClose) continue;
 
         bool blocksMining = false;
@@ -1349,7 +1369,14 @@ void TerranStrategy::manageBunkers(Runtime& rt)
       }
     }
 
-    if (u->getSpaceRemaining() > 0)
+    const bool isFrontBunker = (b.ownDepotPos.size() < 2) ||
+                               !rt.homeGuardPos_.isValid() ||
+                               (u->getDistance(rt.homeGuardPos_) <= 18 * 32) ||
+                               (rt.forwardAnchorPos_.isValid() && u->getDistance(rt.forwardAnchorPos_) <= 14 * 32);
+    const int desiredGarrison = enemyNear ? 4 : ((b.mode == "attack") ? (isFrontBunker ? 2 : 0) : (isFrontBunker ? 2 : 1));
+    const int loadedCount = static_cast<int>(u->getLoadedUnits().size());
+
+    if (loadedCount < desiredGarrison && u->getSpaceRemaining() > 0)
     {
       BWAPI::Unit bestUnit = nullptr;
       int bestDist = 0x7fffffff;
@@ -1375,8 +1402,7 @@ void TerranStrategy::manageBunkers(Runtime& rt)
         rt.recordEvent("cmd: bunker load " + bestUnit->getType().getName());
       }
     }
-    else if (b.mode == "attack" && !enemyNear && b.armySupply < 20.0 &&
-             u->getLoadedUnits().size() > 2 && rt.allowAction(ApmPriority::Standard))
+    else if (!enemyNear && loadedCount > desiredGarrison && rt.allowAction(ApmPriority::Standard))
     {
       const BWAPI::Unitset loaded = u->getLoadedUnits();
       for (auto& lu : loaded)
@@ -1384,7 +1410,7 @@ void TerranStrategy::manageBunkers(Runtime& rt)
         if (lu && lu->exists() && u->unload(lu))
         {
           rt.commitAction();
-          rt.recordEvent("cmd: bunker unload extra defender for push");
+          rt.recordEvent("cmd: bunker unload extra defender for mobile army");
           break;
         }
       }
@@ -1672,11 +1698,8 @@ void TerranStrategy::microSpecialUnits(Runtime& rt)
 
       if (advTarget.isValid())
       {
-        const bool nearAnchor = rt.forwardAnchorPos_.isValid() &&
-                                strikeCenter.getDistance(rt.forwardAnchorPos_) <= 16.0 * 32.0;
-        if (nearEnDist <= 24.0 * 32.0 ||
-            strikeCenter.getDistance(advTarget) <= 36.0 * 32.0 ||
-            nearAnchor)
+        if (nearEnDist <= 22.0 * 32.0 ||
+            strikeCenter.getDistance(advTarget) <= 24.0 * 32.0)
         {
           inLeapfrogZone = true;
           leapfrogCoverCount = std::max(1, static_cast<int>(strikeTankList.size()) / 2);
@@ -1984,9 +2007,10 @@ void TerranStrategy::microSpecialUnits(Runtime& rt)
           if (siegedStrikeEntries[si].first == u->getID()) continue;
           if (siegedStrikeEntries[si].second < myAdvDist - 1.5 * 32.0) ++closerSieged;
         }
+        const bool behindFrontSiege = (closerSieged >= 1 && myAdvDist > frontSiegedDist + 5.0 * 32.0);
         const bool stragglerCatchUp = (closerSieged >= 1 && strikeCenter.isValid() &&
-                                       u->getDistance(strikeCenter) > 14.0 * 32.0);
-        strikeAllowUnsiege = (closerSieged >= leapfrogCoverCount) || stragglerCatchUp;
+                                       u->getDistance(strikeCenter) > 10.0 * 32.0);
+        strikeAllowUnsiege = (closerSieged >= leapfrogCoverCount) || behindFrontSiege || stragglerCatchUp;
       }
       const bool tankNeedsToMove = (b.order.kind == "assist" || b.order.kind == "follow" || b.order.kind == "retreat") ||
                                    strikeAllowUnsiege ||
@@ -2613,18 +2637,18 @@ void TerranStrategy::manageVultureMapControl(Runtime& rt)
   }
 
   const int totalVultures = static_cast<int>(allVultures.size());
-  if (b.mode == "defend" && b.armySupply < 18.0)
+  if (b.mode == "defend" && b.armySupply < 14.0)
   {
     rt.mapControlVultureIds_.clear();
     return;
   }
-  if (totalVultures < 4 || (!hasMines && !hasSpeed && totalVultures < 6))
+  if (totalVultures < 3)
   {
     rt.mapControlVultureIds_.clear();
     return;
   }
 
-  const size_t targetWing = (totalVultures >= 12) ? 4 : ((totalVultures >= 8) ? 3 : 2);
+  const size_t targetWing = (totalVultures >= 12) ? 4 : ((totalVultures >= 8) ? 3 : ((totalVultures >= 4) ? 2 : 1));
   for (std::set<int>::iterator it = rt.mapControlVultureIds_.begin(); it != rt.mapControlVultureIds_.end(); )
   {
     std::map<int, BWAPI::Unit>::iterator vit = vultureById.find(*it);

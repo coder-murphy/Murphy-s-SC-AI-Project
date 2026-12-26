@@ -18,6 +18,7 @@ public:
   virtual ~IRaceStrategy() {}
 
   virtual const char* raceName() const = 0;
+  virtual const char* aiName() const { return "Gemini Polaris v1.0"; }
   virtual void reset() {}
 
   // Additional equivalent morphed unit/building count to merge into base `type`
