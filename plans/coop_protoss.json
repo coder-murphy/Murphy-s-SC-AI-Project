@@ -3,7 +3,7 @@
   "meta": {
     "name": "coop_protoss",
     "title": "GPT Thuban v1.0 · 右枢｜五兵营龙骑，双机场海盗船",
-    "description": "三兵营接锻炉，一攻开研后补第四兵营。二矿先落两门光子炮再补第五兵营，后续补足 5–6 门。单机械台出 3 架侦测器和 1 架救援运输机，侦测器先升视野再提速。双矿双锻炉，双星门常备 4 艘海盗船，成队后补第二控制核心并行升空攻空甲。",
+    "description": "三兵营接锻炉，一攻开研后补第四兵营。先下机械台、星门和阿顿圣殿，二矿前两门光子炮开工后再补第五兵营。优先出首架侦测器与前两艘海盗船，随后补双星门、双锻炉和二矿 5–6 门炮。侦测器先升视野再提速，海盗成队后并行升空攻空甲。",
     "version": 1,
     "race": "Protoss",
     "evalEveryFrames": 12
@@ -196,11 +196,22 @@
           {
             "type": "buildBuilding", "building": "Protoss_Gateway", "count": 4,
             "when": { "type": "hasTech", "tech": "Protoss_Ground_Weapons", "includePending": true }
-          },
-          {
-            "type": "buildBuilding", "building": "Protoss_Gateway", "count": 5,
-            "when": { "type": "ownCountAtLeast", "unit": "Protoss_Gateway", "value": 4, "includePending": true }
           }
+        ]
+      },
+      {
+        "type": "if",
+        "cond": {
+          "type": "all",
+          "conds": [
+            { "type": "ownCountAtLeast", "unit": "Protoss_Gateway", "value": 4 },
+            { "type": "armySupplyAtLeast", "value": 8 },
+            { "type": "not", "cond": { "type": "modeIs", "mode": "defend" } }
+          ]
+        },
+        "then": [
+          { "type": "trainUnit", "unit": "Protoss_Observer", "count": 1, "when": { "type": "gasAtLeast", "value": 75 } },
+          { "type": "trainUnit", "unit": "Protoss_Corsair", "count": 2, "when": { "type": "gasAtLeast", "value": 100 } }
         ]
       },
       {
@@ -293,22 +304,26 @@
         ]
       },
       {
-        "type": "buildBuilding", "building": "Protoss_Robotics_Facility", "count": 1,
-        "when": {
-          "type": "all",
-          "conds": [
-            { "type": "gasAtLeast", "value": 170 },
-            {
-              "type": "any",
+        "type": "if",
+        "cond": { "type": "ownCountAtLeast", "unit": "Protoss_Gateway", "value": 4 },
+        "then": [
+          { "type": "buildBuilding", "building": "Protoss_Robotics_Facility", "count": 1 },
+          { "type": "buildBuilding", "building": "Protoss_Stargate", "count": 1 },
+          { "type": "buildBuilding", "building": "Protoss_Observatory", "count": 1 },
+          { "type": "buildBuilding", "building": "Protoss_Citadel_of_Adun", "count": 1 },
+          {
+            "type": "buildBuilding", "building": "Protoss_Gateway", "count": 5,
+            "when": {
+              "type": "all",
               "conds": [
-                { "type": "ownCountAtLeast", "unit": "Protoss_Gateway", "value": 3, "includePending": true },
-                { "type": "armySupplyAtLeast", "value": { "weight": "tech", "min": 10, "max": 4 } }
+                { "type": "ownCountAtLeast", "unit": "Protoss_Robotics_Facility", "value": 1 },
+                { "type": "ownCountAtLeast", "unit": "Protoss_Stargate", "value": 1 },
+                { "type": "ownCountAtLeast", "unit": "Protoss_Citadel_of_Adun", "value": 1 }
               ]
             }
-          ]
-        }
+          }
+        ]
       },
-      { "type": "buildBuilding", "building": "Protoss_Observatory", "count": 1 },
       {
         "type": "buildBuilding", "building": "Protoss_Forge", "count": 2,
         "when": {
@@ -325,9 +340,15 @@
         "when": {
           "type": "all",
           "conds": [
-            { "type": "ownCountAtLeast", "unit": "Protoss_Robotics_Facility", "value": 1, "includePending": true },
+            { "type": "ownCountAtLeast", "unit": "Protoss_Gateway", "value": 5 },
             { "type": "hasTech", "tech": "Protoss_Ground_Weapons", "includePending": true },
-            { "type": "gasAtLeast", "value": 120 }
+            {
+              "type": "any",
+              "conds": [
+                { "type": "ownCountAtLeast", "unit": "Protoss_Corsair", "value": 2 },
+                { "type": "enemyAirSupplyAtLeast", "value": 6 }
+              ]
+            }
           ]
         }
       },
@@ -372,12 +393,10 @@
           ]
         },
         "then": [
-          { "type": "buildBuilding", "building": "Protoss_Citadel_of_Adun", "count": 1 },
           { "type": "buildBuilding", "building": "Protoss_Templar_Archives", "count": 1 },
           { "type": "buildBuilding", "building": "Protoss_Photon_Cannon", "count": { "weight": "defense", "min": 1, "max": 3 } },
           { "type": "trainUnit", "unit": "Protoss_High_Templar", "count": 1, "when": { "type": "gasAtLeast", "value": 150 } },
           { "type": "research", "tech": "Psionic_Storm" },
-          { "type": "research", "tech": "Leg_Enhancements" },
           {
             "type": "trainUnit", "unit": "Protoss_High_Templar", "count": { "weight": "tech", "min": 2, "max": 5 },
             "when": {
@@ -391,7 +410,21 @@
         ]
       },
       { "type": "research", "tech": "Protoss_Ground_Weapons" },
-      { "type": "research", "tech": "Protoss_Ground_Armor" },
+      {
+        "type": "if",
+        "cond": {
+          "type": "any",
+          "conds": [
+            { "type": "ownCountAtLeast", "unit": "Protoss_Corsair", "value": 2 },
+            { "type": "armySupplyAtLeast", "value": 16 },
+            { "type": "modeIs", "mode": "defend" }
+          ]
+        },
+        "then": [
+          { "type": "research", "tech": "Leg_Enhancements" },
+          { "type": "research", "tech": "Protoss_Ground_Armor" }
+        ]
+      },
       {
         "type": "if",
         "cond": {

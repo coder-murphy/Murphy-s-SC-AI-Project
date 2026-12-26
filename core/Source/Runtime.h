@@ -249,6 +249,7 @@ public:
   void logOnce(const std::string& key, const std::string& msg);
   int countOwn(BWAPI::UnitType type, bool includePending);
   bool prereqsMet(BWAPI::UnitType type);
+  bool hasIdleProducerFor(BWAPI::UnitType type);
   void pendingBuildCost(int& outMinerals, int& outGas) const;
   int effectiveGasWorkerCap(int activeRefineries, double perGas) const;
   int groundDistTiles(const BWAPI::TilePosition& tp, int w = 1, int h = 1) const;
@@ -408,7 +409,6 @@ private:
   BWAPI::UnitType resolveUnitTypeSafe(const std::string& name) const;
   bool canBuildStructure(BWAPI::UnitType type);
   bool hasProducerFor(BWAPI::UnitType type);
-  bool hasIdleProducerFor(BWAPI::UnitType type);
   bool hasIdleResearchBuilding(BWAPI::UnitType producer) const;
   void warnOnce(const std::string& key, const std::string& msg);
   void handleChatCommand(const std::string& text);

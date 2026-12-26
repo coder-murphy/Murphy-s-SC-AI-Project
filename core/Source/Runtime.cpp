@@ -2767,6 +2767,7 @@ bool Runtime::hasIdleProducerFor(BWAPI::UnitType type)
   {
     if (!u || !u->exists()) continue;
     if (u->getType() != producer || !u->isCompleted()) continue;
+    if (producer.requiresPsi() && !u->isPowered()) continue;
     if (u->isTraining() || u->isConstructing()) continue;
     if (requiredAddon != BWAPI::UnitTypes::None)
     {
@@ -2790,6 +2791,7 @@ bool Runtime::hasIdleResearchBuilding(BWAPI::UnitType producer) const
   {
     if (!u || !u->exists()) continue;
     if (u->getType() != producer || !u->isCompleted()) continue;
+    if (producer.requiresPsi() && !u->isPowered()) continue;
     if (u->isIdle() && !u->isResearching() && !u->isUpgrading()) return true;
   }
   return false;

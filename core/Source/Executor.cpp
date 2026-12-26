@@ -182,16 +182,20 @@ void Executor::tick(Runtime& rt)
   // Once three producers are online, continuous training can otherwise spend the
   // next building's minerals every cycle. Protect the opening production targets.
   const auto buildType = demand_[ChBuild].unit;
+  const bool firstTechBuilding = hasDemand_[ChBuild] && b.countAll(buildType) == 0 &&
+      (buildType == BWAPI::UnitTypes::Protoss_Robotics_Facility ||
+       buildType == BWAPI::UnitTypes::Protoss_Stargate ||
+       buildType == BWAPI::UnitTypes::Protoss_Observatory ||
+       buildType == BWAPI::UnitTypes::Protoss_Citadel_of_Adun);
   const bool firstForge = buildType == BWAPI::UnitTypes::Protoss_Forge && b.countAll(buildType) == 0;
   const bool protossOpening = hasDemand_[ChBuild] && b.armySupply >= 8.0 &&
-      ((buildType == BWAPI::UnitTypes::Protoss_Gateway && b.countAll(buildType) < 5) ||
+      (firstTechBuilding ||
+       (buildType == BWAPI::UnitTypes::Protoss_Gateway && b.countAll(buildType) < 5) ||
        (buildType == BWAPI::UnitTypes::Protoss_Forge && b.countAll(buildType) < 2) ||
        (buildType == BWAPI::UnitTypes::Protoss_Cybernetics_Core && b.countAll(buildType) < 2) ||
        (b.armySupply >= 14.0 && ownDepots >= 2 && b.countAll(buildType) == 0 &&
-        (buildType == BWAPI::UnitTypes::Protoss_Citadel_of_Adun || buildType == BWAPI::UnitTypes::Protoss_Templar_Archives)) ||
-       (buildType == BWAPI::UnitTypes::Protoss_Stargate && b.countAll(buildType) < 2) ||
-       (buildType == BWAPI::UnitTypes::Protoss_Robotics_Facility && b.countAll(buildType) == 0) ||
-       (buildType == BWAPI::UnitTypes::Protoss_Observatory && b.countAll(buildType) == 0));
+        buildType == BWAPI::UnitTypes::Protoss_Templar_Archives) ||
+       (buildType == BWAPI::UnitTypes::Protoss_Stargate && b.countAll(buildType) < 2));
   const bool buildIsEssential =
       !hasDemand_[ChBuild] ||
       needSupplyBuild ||
@@ -249,6 +253,31 @@ void Executor::tick(Runtime& rt)
     }
   }
 
+  // Reserve just the next gas purchase. Otherwise a Dragoon can consume every
+  // 50 gas before even reaching the building reservation threshold.
+  const bool airOpening = !defending && b.armySupply >= 8.0 &&
+      b.countAll(BWAPI::UnitTypes::Protoss_Gateway) >= 4;
+  const bool needObserver = airOpening && b.countAll(BWAPI::UnitTypes::Protoss_Observer) == 0;
+  const bool needCorsairs = airOpening && b.countAll(BWAPI::UnitTypes::Protoss_Corsair) < 2;
+  const auto trainType = demand_[ChTrain].unit;
+  const bool airFirst = hasDemand_[ChTrain] && !needSupplyBuild && !naturalDefense &&
+      demand_[ChBuild].label != "ensureGas" && expandReserveM == 0 &&
+      ((needObserver && trainType == BWAPI::UnitTypes::Protoss_Observer) ||
+       (needCorsairs && trainType == BWAPI::UnitTypes::Protoss_Corsair));
+  if (airOpening && b.gasWorkers > 0)
+  {
+    const bool addingStargate = hasDemand_[ChBuild] && buildType == BWAPI::UnitTypes::Protoss_Stargate &&
+        b.countAll(buildType) < 2;
+    int nextGas = (firstTechBuilding || addingStargate) ? buildType.gasPrice() : 0;
+    if (needObserver && b.countDone(BWAPI::UnitTypes::Protoss_Observatory) &&
+        rt.hasIdleProducerFor(BWAPI::UnitTypes::Protoss_Observer))
+      nextGas = std::max(nextGas, BWAPI::UnitTypes::Protoss_Observer.gasPrice());
+    if (needCorsairs && rt.hasIdleProducerFor(BWAPI::UnitTypes::Protoss_Corsair))
+      nextGas = std::max(nextGas, BWAPI::UnitTypes::Protoss_Corsair.gasPrice());
+    buildReserveG = std::max(buildReserveG, nextGas);
+    trainReserveG = std::max(trainReserveG, nextGas);
+  }
+
   // Start the opening upgrades while saving for the Nexus. Already assigned
   // builders keep their escrow in tryResearch, and supply/defense still win.
   const auto upgrade = demand_[ChResearch].upgrade;
@@ -272,10 +301,14 @@ void Executor::tick(Runtime& rt)
     {
       const int maxLvl = std::min(rd.upgrade.maxRepeats(), self->getMaxUpgradeLevel(rd.upgrade));
       const int lvl = self->getUpgradeLevel(rd.upgrade) + 1;
-      if (lvl <= maxLvl && self->gas() + 30 >= rd.upgrade.gasPrice(lvl))
+      const bool observerUpgrade = airOpening && b.gasWorkers > 0 &&
+          (rd.upgrade == BWAPI::UpgradeTypes::Sensor_Array || rd.upgrade == BWAPI::UpgradeTypes::Gravitic_Boosters);
+      const bool gasReadySoon = lvl <= maxLvl && self->gas() + 30 >= rd.upgrade.gasPrice(lvl);
+      if (lvl <= maxLvl && (observerUpgrade || gasReadySoon))
       {
-        if (reserveResearchM) trainReserveM += rd.upgrade.mineralPrice(lvl);
-        trainReserveG += rd.upgrade.gasPrice(lvl);
+        if (reserveResearchM && gasReadySoon) trainReserveM += rd.upgrade.mineralPrice(lvl);
+        if (observerUpgrade) trainReserveG = std::max(trainReserveG, rd.upgrade.gasPrice(lvl));
+        else trainReserveG += rd.upgrade.gasPrice(lvl);
       }
     }
   }
@@ -287,7 +320,7 @@ void Executor::tick(Runtime& rt)
   static const int kNormalOrder[ChCount]       = { ChWorker, ChExpand, ChBuild, ChResearch, ChTrain };
   static const int kArmyPriorityOrder[ChCount] = { ChWorker, ChTrain, ChResearch, ChExpand, ChBuild };
   static const int kDefendOrder[ChCount]       = { ChWorker, ChTrain, ChBuild, ChResearch, ChExpand };
-  const bool useArmyFirst = armyPriorityMode && !buildIsEssential && expandReserveM == 0;
+  const bool useArmyFirst = airFirst || (armyPriorityMode && !buildIsEssential && expandReserveM == 0);
   const int* order = defending ? kDefendOrder : (useArmyFirst ? kArmyPriorityOrder : kNormalOrder);
   for (int ci = 0; ci < ChCount; ++ci)
   {
@@ -339,8 +372,9 @@ void Executor::tick(Runtime& rt)
     const bool growMain = ch == ChTrain && demand_[ch].unit == BWAPI::UnitTypes::Protoss_Probe &&
         b.workers < 18 && b.countAll(BWAPI::UnitTypes::Protoss_Cybernetics_Core) > 0 &&
         !needSupplyBuild && !needUrgentSupply && !defending && !naturalDefense;
-    const int resM = (ch == ChTrain && !growMain) ? trainReserveM : 0;
-    const int resG = (ch == ChTrain && !growMain) ? trainReserveG : 0;
+    const int resM = (ch == ChTrain && !growMain && !airFirst) ? trainReserveM : 0;
+    const int resG = (ch == ChTrain && !growMain && !airFirst &&
+                      (!airOpening || trainType.gasPrice() > 0)) ? trainReserveG : 0;
     if (tryExecute(rt, demand_[ch], resM, resG))
     {
       hasDemand_[ch] = false;
@@ -1417,6 +1451,7 @@ bool tryTrain(Runtime& rt, const Demand& d, int reserveM, int reserveG)
     {
       if (!u || !u->exists()) continue;
       if (u->getType() != producer || !u->isCompleted()) continue;
+      if (producer.requiresPsi() && !u->isPowered()) continue;
       if (u->isConstructing() || u->isTraining()) continue;
       BWAPI::Unit addon = u->getAddon();
       if (requiredAddon != BWAPI::UnitTypes::None)
@@ -1858,7 +1893,7 @@ bool tryResearch(Runtime& rt, const Demand& d)
     {
       if (!u || !u->exists()) continue;
       if (u->getType() != producer || !u->isCompleted()) continue;
-      if (!u->isIdle()) continue;
+      if (!u->isIdle() || (producer.requiresPsi() && !u->isPowered())) continue;
       if (!rt.allowAction(ApmPriority::Critical)) return false;
       if (u->research(d.tech)) { rt.commitAction(); rt.recordEvent("cmd: research " + d.label); return true; }
       rt.recordEvent("fail: research " + d.label + " err=" + BWAPI::Broodwar->getLastError().c_str());
@@ -1883,7 +1918,7 @@ bool tryResearch(Runtime& rt, const Demand& d)
     {
       if (!u || !u->exists()) continue;
       if (u->getType() != producer || !u->isCompleted()) continue;
-      if (!u->isIdle()) continue;
+      if (!u->isIdle() || (producer.requiresPsi() && !u->isPowered())) continue;
       if (!rt.allowAction(ApmPriority::Critical)) return false;
       if (u->upgrade(d.upgrade)) { rt.commitAction(); rt.recordEvent("cmd: research " + d.label); return true; }
       rt.recordEvent("fail: research " + d.label + " err=" + BWAPI::Broodwar->getLastError().c_str());
