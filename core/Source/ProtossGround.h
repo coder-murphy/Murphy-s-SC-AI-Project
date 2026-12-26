@@ -221,6 +221,8 @@ inline void disengage(Runtime& rt)
     {
       const int dist = e->getDistance(center);
       if (dist > 9 * 32) continue;
+      if (!e->isFlying() && e->getType().groundWeapon() != BWAPI::WeaponTypes::None &&
+          !e->isInWeaponRange(lead) && !rt.groundRoute_.direct(center, e->getPosition())) continue;
       if (dist <= 5 * 32 || lead->isUnderAttack()) close = true;
       const Position a = e->getPosition() - center;
       for (auto other : threats)

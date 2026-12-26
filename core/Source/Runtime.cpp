@@ -596,6 +596,8 @@ void Runtime::resetRuntime()
   profile_ = Profile();
   evalEvery_ = 12;
   bb_ = PlayerState();
+  groundRoute_ = GroundRoute();
+  nextDetourLogFrame_ = 0;
   disengageUntil_.clear();
   warned_.clear();
   nodeLastRun_.clear();

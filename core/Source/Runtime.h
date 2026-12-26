@@ -11,6 +11,7 @@
 
 #include "IRaceStrategy.h"
 #include "Json.h"
+#include "GroundRoute.h"
 
 namespace scai
 {
@@ -288,6 +289,8 @@ public:
 
   // 2-squad wave reinforcement & high-ground cohesion staging (prevents 1-by-1 trickle attacks).
   std::set<int> strikeSquadIds_;
+  GroundRoute groundRoute_;
+  int nextDetourLogFrame_ = 0;
   std::map<int, int> disengageUntil_;  // Keep squad orders from overriding a short tactical withdrawal.
   std::set<int> mapControlVultureIds_;
   StrikePhase strikePhase_;

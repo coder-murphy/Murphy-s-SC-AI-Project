@@ -19,7 +19,6 @@ bool tryBuildStructure(Runtime& rt, const Demand& d);
 bool tryTrain(Runtime& rt, const Demand& d, int reserveM, int reserveG);
 bool tryAssignGas(Runtime& rt, const Demand& d);
 bool tryResearch(Runtime& rt, const Demand& d);
-bool shouldIssueCombatMove(BWAPI::Player self, BWAPI::Unit u, const BWAPI::Position& target, bool forceMove);
 void issueBatchedCombatMove(Runtime& rt, const std::vector<BWAPI::Unit>& units, const BWAPI::Position& target, bool forceMove);
 void issueArmyOrder(Runtime& rt, const Order& o);
 void manageOpeningScouts(Runtime& rt);
@@ -1932,7 +1931,8 @@ bool tryResearch(Runtime& rt, const Demand& d)
 // Never cancels an active attack frame, interrupts a unit already engaging an enemy in range,
 // interrupts a Medic actively healing, moves a sieged Tank / burrowed Lurker, or re-spams
 // AttackMove toward the same target area.
-bool shouldIssueCombatMove(BWAPI::Player self, BWAPI::Unit u, const BWAPI::Position& target, bool forceMove)
+bool shouldIssueCombatMove(BWAPI::Player self, BWAPI::Unit u, const BWAPI::Position& target,
+                           bool forceMove, bool turn, bool retry)
 {
   if (!u || !u->exists() || !target.isValid()) return false;
   if (u->isLoaded()) return false;
@@ -1964,9 +1964,10 @@ bool shouldIssueCombatMove(BWAPI::Player self, BWAPI::Unit u, const BWAPI::Posit
 
   if (forceMove)
   {
-    if (u->getDistance(target) <= 3 * 32) return false;
+    if (!turn && u->getDistance(target) <= 3 * 32) return false;
     const BWAPI::Position otp = u->getOrderTargetPosition();
-    if (ord == BWAPI::Orders::Move && otp.isValid() && otp.getDistance(target) <= 3 * 32) return false;
+    if (!retry && ord == BWAPI::Orders::Move && otp.isValid() &&
+        otp.getDistance(target) <= (turn ? 8 : 3 * 32)) return false;
     return true;
   }
 
@@ -1981,10 +1982,10 @@ bool shouldIssueCombatMove(BWAPI::Player self, BWAPI::Unit u, const BWAPI::Posit
   if (ord == BWAPI::Orders::AttackMove || ord == BWAPI::Orders::HealMove)
   {
     const BWAPI::Position otp = u->getOrderTargetPosition();
-    if (otp.isValid() && otp.getDistance(target) <= 5 * 32) return false;
+    if (otp.isValid() && otp.getDistance(target) <= (turn ? 8 : 5 * 32)) return false;
   }
 
-  if (u->isIdle() && u->getDistance(target) <= 2 * 32) return false;
+  if (!turn && u->isIdle() && u->getDistance(target) <= 2 * 32) return false;
 
   return true;
 }
@@ -1996,30 +1997,61 @@ void issueBatchedCombatMove(Runtime& rt, const std::vector<BWAPI::Unit>& units, 
   BWAPI::Player self = BWAPI::Broodwar->self();
   if (!self || !target.isValid() || units.empty()) return;
 
-  std::vector<BWAPI::Unit> ready;
-  ready.reserve(units.size());
-  for (size_t i = 0; i < units.size(); ++i)
+  struct Batch { BWAPI::Position goal; bool move; BWAPI::Unitset units; };
+  std::vector<Batch> batches;
+  std::vector<BWAPI::Position> turns;
+  const int frame = BWAPI::Broodwar->getFrameCount();
+  const bool protoss = self->getRace() == BWAPI::Races::Protoss;
+  for (auto u : units)
   {
-    if (units[i] && !rt.disengageUntil_.empty())
+    if (!u || !u->exists() || u->isLoaded()) continue;
+    const auto lock = rt.disengageUntil_.find(u->getID());
+    if (lock != rt.disengageUntil_.end() && frame < lock->second) continue;
+    auto goal = target;
+    bool move = forceMove, retry = false;
+    if (protoss && !u->isFlying())
     {
-      const auto lock = rt.disengageUntil_.find(units[i]->getID());
-      if (lock != rt.disengageUntil_.end() && BWAPI::Broodwar->getFrameCount() < lock->second) continue;
+      const auto order = u->getOrder();
+      const auto enemy = u->getOrderTarget();
+      const bool locked = (u->isAttacking() || order == BWAPI::Orders::AttackUnit) &&
+                          enemy && enemy->exists() && enemy->getPlayer() != self;
+      if (!forceMove && locked && u->isInWeaponRange(enemy)) continue;
+      // Break an unreachable AttackUnit lock even when our route runs
+      // parallel to the river, with the bridge still ahead.
+      if (locked && !rt.groundRoute_.direct(u->getPosition(), enemy->getPosition())) move = true;
+      if (!rt.groundRoute_.direct(u->getPosition(), target))
+      {
+        retry = rt.groundRoute_.stalled(u, frame);
+        const auto previous = (order == BWAPI::Orders::AttackMove || order == BWAPI::Orders::Move)
+                              ? u->getOrderTargetPosition() : BWAPI::Positions::None;
+        goal = rt.groundRoute_.waypoint(u->getPosition(), target, turns, previous, retry);
+        if (goal != target)
+        {
+          if (retry || (order == BWAPI::Orders::Move && previous == goal)) move = true;
+          if (std::find(turns.begin(), turns.end(), goal) == turns.end()) turns.push_back(goal);
+        }
+      }
     }
-    if (shouldIssueCombatMove(self, units[i], target, forceMove))
-      ready.push_back(units[i]);
+    if (!shouldIssueCombatMove(self, u, goal, move, goal != target, retry)) continue;
+    auto batch = std::find_if(batches.begin(), batches.end(), [&](const Batch& b) {
+      return b.goal == goal && b.move == move && b.units.size() < 12;
+    });
+    if (batch == batches.end()) { batches.push_back({goal, move, {}}); batch = batches.end()-1; }
+    batch->units.insert(u);
   }
-  if (ready.empty()) return;
-
-  const size_t kGroupSize = 12;
-  for (size_t i = 0; i < ready.size(); i += kGroupSize)
+  for (auto& batch : batches)
   {
     if (!rt.allowAction(ApmPriority::Standard)) break;
-    BWAPI::Unitset batch;
-    const size_t end = std::min(ready.size(), i + kGroupSize);
-    for (size_t j = i; j < end; ++j) batch.insert(ready[j]);
-    if (batch.empty()) continue;
-    const bool ok = forceMove ? batch.move(target) : batch.attack(target);
-    if (ok) rt.commitAction();
+    const bool ok = batch.move ? batch.units.move(batch.goal) : batch.units.attack(batch.goal);
+    if (!ok) continue;
+    rt.commitAction();
+    if (batch.goal != target && frame >= rt.nextDetourLogFrame_)
+    {
+      rt.recordEvent("squad: ground detour via (" + std::to_string(batch.goal.x / 32) + "," +
+                     std::to_string(batch.goal.y / 32) + ") to (" + std::to_string(target.x / 32) +
+                     "," + std::to_string(target.y / 32) + ")");
+      rt.nextDetourLogFrame_ = frame + 240;
+    }
   }
 }
 
@@ -2392,8 +2424,12 @@ void issueArmyOrder(Runtime& rt, const Order& o)
         const BWAPI::UnitType et = eu->getType();
         if (et.isWorker() || et.isBuilding() || et.isBeacon() || et.isSpecialBuilding()) continue;
         if (et.supplyRequired() <= 0) continue;
-        if (eu->getDistance(center) <= radiusPx)
-          sup += static_cast<double>(et.supplyRequired()) * 0.5;
+        const int distance = eu->getDistance(center);
+        if (distance > radiusPx) continue;
+        if (protoss && !eu->isFlying() && et.groundWeapon() != BWAPI::WeaponTypes::None &&
+            distance > e->weaponMaxRange(et.groundWeapon()) + 32 &&
+            !rt.groundRoute_.direct(center, eu->getPosition())) continue;
+        sup += static_cast<double>(et.supplyRequired()) * 0.5;
       }
     }
     return sup;
@@ -2630,7 +2666,11 @@ void issueArmyOrder(Runtime& rt, const Order& o)
     if (!strikeUnits.empty() && strikeCenter.isValid())
     {
       BWAPI::Position attackTarget = target;
-      const BWAPI::Position nearEnemy = nearestVisibleEnemyPos(b, strikeCenter);
+      BWAPI::Position nearEnemy = nearestVisibleEnemyPos(b, strikeCenter);
+      // A sighting on the opposite bank isn't a local skirmish. Units in
+      // weapon range still shoot, while the rest keep heading for the bridge.
+      if (protoss && nearEnemy.isValid() && !rt.groundRoute_.direct(strikeCenter, nearEnemy))
+        nearEnemy = BWAPI::Positions::None;
       if (nearEnemy.isValid() && nearEnemy.getDistance(strikeCenter) <= 18.0 * 32.0)
       {
         attackTarget = nearEnemy;
@@ -2640,13 +2680,15 @@ void issueArmyOrder(Runtime& rt, const Order& o)
       else
       {
         const BWAPI::Position baseT = target;
-        if (!rt.attackSearching_ && strikeCenter.getDistance(baseT) <= 8.0 * 32.0)
+        if (!rt.attackSearching_ && strikeCenter.getDistance(baseT) <= 8.0 * 32.0 &&
+            (!protoss || rt.groundRoute_.direct(strikeCenter, baseT)))
           rt.attackSearching_ = true;
 
         if (rt.attackSearching_)
         {
           if (rt.attackSweepValid_ && rt.attackSweep_.isValid() &&
-              strikeCenter.getDistance(rt.attackSweep_) <= 4.0 * 32.0)
+              strikeCenter.getDistance(rt.attackSweep_) <= 4.0 * 32.0 &&
+              (!protoss || rt.groundRoute_.direct(strikeCenter, rt.attackSweep_)))
           {
             rt.attackVisited_.push_back(rt.attackSweep_);
             rt.attackSweepValid_ = false;
@@ -2712,7 +2754,7 @@ void issueArmyOrder(Runtime& rt, const Order& o)
         const BWAPI::Position fallback =
             findNearestFriendlyDefenseAnchor(strikeCenter, guardPos.isValid() ? guardPos : baseCenter(b.selfBase));
         BWAPI::Position retreatStep = fallback;
-        if (fallback.isValid())
+        if (fallback.isValid() && (!protoss || rt.groundRoute_.direct(strikeCenter, fallback)))
         {
           const double vx = static_cast<double>(fallback.x - strikeCenter.x);
           const double vy = static_cast<double>(fallback.y - strikeCenter.y);
@@ -2764,6 +2806,21 @@ void issueArmyOrder(Runtime& rt, const Order& o)
           rt.lastReserveSupply_ = reserveSupply + stationed;
           return;
         }
+      }
+
+      // A column crossing a bridge can have its centre in the river. Never
+      // call the vanguard back to that centre or project a waypoint through
+      // water. Each bank follows the same objective from its own position.
+      if (protoss && std::any_of(strikeUnits.begin(), strikeUnits.end(), [&](BWAPI::Unit u) {
+            return !u->isFlying() && !rt.groundRoute_.direct(u->getPosition(), attackTarget);
+          }))
+      {
+        rt.strikePhase_ = StrikePhase::Advance;
+        rt.strikeNextRegroupFrame_ = frame + 120;
+        issueBatchedCombatMove(rt, strikeUnits, attackTarget, false);
+        rt.lastStrikeSupply_ = strikeSupply;
+        rt.lastReserveSupply_ = reserveSupply + stationed;
+        return;
       }
 
       // Compute strike cohesion metrics.
@@ -2844,7 +2901,8 @@ void issueArmyOrder(Runtime& rt, const Order& o)
           const int wy = std::max(64, std::min(mh - 64, strikeCenter.y + static_cast<int>((vy / vl) * (14.0 * 32.0))));
           const BWAPI::Position stepCenter(wx, wy);
           const BWAPI::Position hg = findBestHighGroundPos(stepCenter, attackTarget, 0, 5, rt.strikeFlankSign_, 4);
-          if (hg.isValid()) waypoint = hg;
+          if (hg.isValid() && (!protoss || (rt.groundRoute_.direct(strikeCenter, hg) &&
+                                            rt.groundRoute_.direct(hg, attackTarget)))) waypoint = hg;
         }
         issueBatchedCombatMove(rt, strikeUnits, waypoint, false);
       }

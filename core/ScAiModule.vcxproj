@@ -107,6 +107,7 @@
     <ClInclude Include="Source\Executor.h" />
     <ClInclude Include="Source\ScAiModule.h" />
     <ClInclude Include="Source\PlacementUtil.h" />
+    <ClInclude Include="Source\GroundRoute.h" />
     <ClInclude Include="Source\ProtossDefense.h" />
     <ClInclude Include="Source\ProtossGround.h" />
     <ClInclude Include="Source\IRaceStrategy.h" />
