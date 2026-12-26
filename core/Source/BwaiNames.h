@@ -11,7 +11,7 @@ namespace bwai
 // orders, combat stats and movement, even if two slots run the same script.
 struct Identity
 {
-  std::string name, race, originalName, aiIntro;
+  std::string name, race, originalName, aiIntro, aiVersion;
   bool computer = false;
   std::string displayName() const;
 };

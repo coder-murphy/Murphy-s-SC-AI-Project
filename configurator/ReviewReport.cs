@@ -1,5 +1,6 @@
 using System.IO;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace ScAiConfigurator;
 
@@ -30,6 +31,7 @@ internal sealed class ReviewPlayer
     public string Name { get; set; } = "";
     public string OriginalName { get; set; } = "";
     public string AiIntro { get; set; } = "";
+    public string AiVersion { get; set; } = "";
     public string Race { get; set; } = "";
     public string Side { get; set; } = "";
     public double? PeakArmy { get; set; }
@@ -43,15 +45,33 @@ internal sealed class ReviewPlayer
     public int? LostG { get; set; }
     public int[][] Visits { get; set; } = [];
     public double? Loss => LostM + 1.5 * LostG;
-    public string Label => NameWithRace(Name, Race);
+    public string Label => NameWithRace(Name, Race, AiVersion, AiIntro);
     public string Details => AiIntro.Length == 0 ? Label : $"{Label}  ·  {OriginalName}\n{AiIntro}";
-    public static string NameWithRace(string name, string race)
+    public static string NameWithRace(string name, string race, string version = "", string intro = "")
     {
+        // Older reports kept the full script greeting but no separate version.
+        if (version.Length == 0 && intro.Length != 0)
+        {
+            int by = intro.IndexOf(" by ", StringComparison.OrdinalIgnoreCase);
+            var match = Regex.Match(by < 0 ? intro : intro[..by], @"\s[vV]?([0-9][0-9a-zA-Z._-]*)");
+            if (match.Success) version = "v" + match.Groups[1].Value;
+        }
+        if (version.Length > 0 && !name.EndsWith(" " + version, StringComparison.OrdinalIgnoreCase))
+            name += " " + version;
         string faction = race switch
         {
             "P" or "Protoss" => "Protoss", "Z" or "Zerg" => "Zerg", "T" or "Terran" => "Terran", _ => "Unknown"
         };
         return name.EndsWith($"({faction})", StringComparison.OrdinalIgnoreCase) ? name : $"{name}({faction})";
+    }
+
+    public static string PlayerLabel(JsonElement player)
+    {
+        string Field(string key) => player.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.String
+            ? value.GetString() ?? "" : "";
+        string name = Field("name");
+        return name.Length == 0 ? Field("displayName") :
+            NameWithRace(name, Field("race"), Field("aiVersion"), Field("aiIntro"));
     }
 
     public static string LiveLineup(JsonElement state)
@@ -60,8 +80,8 @@ internal sealed class ReviewPlayer
         void Team(string field, string label)
         {
             if (!state.TryGetProperty(field, out var team) || team.ValueKind != JsonValueKind.Array) return;
-            var titles = team.EnumerateArray().Where(p => p.TryGetProperty("displayName", out _))
-                .Select(p => p.GetProperty("displayName").GetString()).Where(n => !string.IsNullOrWhiteSpace(n));
+            var titles = team.EnumerateArray().Where(p => p.ValueKind == JsonValueKind.Object)
+                .Select(PlayerLabel).Where(n => !string.IsNullOrWhiteSpace(n));
             var names = string.Join("  ·  ", titles);
             if (names.Length > 0) lines.Add($"{label}  {names}");
         }
@@ -171,10 +191,12 @@ internal sealed class ReviewReport
             LostM = Totals?.SelfLostM, LostG = Totals?.SelfLostG, WorkersLost = Totals?.SelfWorkersLost,
             BasesLost = Totals?.SelfBasesLost }];
         foreach (var ally in Meta.Allies.OfType<ReviewPlayer>())
-            roster.Add(new() { Id = ally.Id, Name = ally.Name, Race = ally.Race, Side = "ally", OriginalName = ally.OriginalName, AiIntro = ally.AiIntro,
+            roster.Add(new() { Id = ally.Id, Name = ally.Name, Race = ally.Race, Side = "ally",
+                OriginalName = ally.OriginalName, AiIntro = ally.AiIntro, AiVersion = ally.AiVersion,
                 LostM = Meta.Allies.Length == 1 ? Totals?.AllyLostM : null, LostG = Meta.Allies.Length == 1 ? Totals?.AllyLostG : null });
         foreach (var enemy in Meta.Enemies.OfType<ReviewPlayer>())
-            roster.Add(new() { Id = enemy.Id, Name = enemy.Name, Race = enemy.Race, Side = "enemy", OriginalName = enemy.OriginalName, AiIntro = enemy.AiIntro,
+            roster.Add(new() { Id = enemy.Id, Name = enemy.Name, Race = enemy.Race, Side = "enemy",
+                OriginalName = enemy.OriginalName, AiIntro = enemy.AiIntro, AiVersion = enemy.AiVersion,
                 LostM = Meta.Enemies.Length == 1 ? Totals?.EnemyLostM : null, LostG = Meta.Enemies.Length == 1 ? Totals?.EnemyLostG : null });
         return roster.ToArray();
     }

@@ -163,7 +163,7 @@ configurator\bin\Release\net11.0-windows\ScAiConfigurator.exe
 
 #### BWAI 电脑名称
 
-开局前 60 个游戏秒内，AI 模块根据电脑实际发出的脚本报幕识别名称。比如 `Fenris Brood` 报出 `Rocky II Zerg v2.7a` 后，态势窗、战绩表和复盘会显示 `Rocky II(Zerg)`。在复盘中悬停玩家行可查看原电脑名和完整报幕。未识别的电脑沿用原名，已有战绩不会被回填。
+开局前 60 个游戏秒内，AI 模块根据电脑实际发出的脚本报幕识别名称和版本。比如 `Fenris Brood` 报出 `Rocky II Zerg v2.7a` 后，本机报幕、态势窗、战绩表和复盘会显示 `Rocky II v2.7a(Zerg)`。没有版本号时只显示名称和种族，未识别的电脑沿用原名。在复盘中悬停玩家行可查看原电脑名和完整报幕。配置器能从旧战报保存的报幕中提取版本，原文件保持不变。
 
 模块接收 [BWAPI 玩家消息](https://bwapi.github.io/class_b_w_a_p_i_1_1_a_i_module.html)，也会检查经典版 StarCraft 1.16.1 的[本机屏幕文字](https://www.scrmaps.com/tutorials/reference/offsets)。只改写与电脑名和脚本报幕都匹配的本机提示行，保留玩家颜色和版本信息。原生玩家槽位、外交菜单、结算界面和其他客户端的名字保持原样。同名脚本按玩家 ID 分别统计。
 

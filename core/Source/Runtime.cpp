@@ -2132,6 +2132,7 @@ std::string identityFields(const bwai::Identity& player)
                   "\",\"displayName\":\"" + jsonEsc(player.displayName()) + "\"";
   if (!player.aiIntro.empty())
     s += ",\"originalName\":\"" + jsonEsc(player.originalName) + "\",\"aiIntro\":\"" + jsonEsc(player.aiIntro) + "\"";
+  if (!player.aiVersion.empty()) s += ",\"aiVersion\":\"" + jsonEsc(player.aiVersion) + "\"";
   return s;
 }
 

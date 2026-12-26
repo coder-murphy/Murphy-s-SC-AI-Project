@@ -182,9 +182,8 @@ public partial class RecordsWindow : Window
                         {
                             foreach (var enemy in enEl.EnumerateArray())
                             {
-                                var ename = enemy.TryGetProperty("name", out var nEl) ? (nEl.GetString() ?? "?") : "?";
                                 var erace = enemy.TryGetProperty("race", out var rEl) ? (rEl.GetString() ?? "U") : "U";
-                                oppNames.Add(ReviewPlayer.NameWithRace(ename, erace));
+                                oppNames.Add(ReviewPlayer.PlayerLabel(enemy));
                                 oppRaces.Add(erace);
                             }
                         }

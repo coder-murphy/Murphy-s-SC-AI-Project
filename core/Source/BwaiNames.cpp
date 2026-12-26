@@ -67,23 +67,33 @@ std::string lower(std::string s)
   return s;
 }
 
-// Version and author are kept in the original introduction, not in the label.
+// BWAI packages use both "v3.43a" and bare "3.5". Keep letter suffixes
+// and dotted builds verbatim, excluding the author and activation text.
 size_t versionStart(const std::string& s)
 {
   for (size_t i = 1; i < s.size(); ++i)
   {
     if (s[i-1] != ' ') continue;
+    if (s.compare(i, 3, "by ") == 0) break;
     const size_t digit = (s[i] == 'v' || s[i] == 'V') ? i+1 : i;
     if (digit < s.size() && s[digit] >= '0' && s[digit] <= '9') return i;
   }
   return std::string::npos;
+}
+
+std::string versionLabel(const std::string& intro, size_t start)
+{
+  if (start == std::string::npos) return {};
+  if (intro[start] == 'v' || intro[start] == 'V') ++start;
+  const size_t end = intro.find_first_not_of("0123456789.abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_-", start);
+  return "v" + intro.substr(start, end - start);
 }
 }
 
 std::string Identity::displayName() const
 {
   const char* faction = race == "P" ? "Protoss" : race == "T" ? "Terran" : race == "Z" ? "Zerg" : "Unknown";
-  return name + "(" + faction + ")";
+  return name + (aiVersion.empty() ? "" : " " + aiVersion) + "(" + faction + ")";
 }
 
 void Opening::begin()
@@ -127,7 +137,7 @@ bool Opening::identify(Identity& player, const std::string& message) const
       std::any_of(intro.begin(), intro.end(), [](unsigned char c) { return c > 126; })) return false;
   const auto folded = lower(intro);
   const bool known = intros_.count(folded) != 0;
-  const size_t version = versionStart(intro);
+  const size_t version = versionStart(folded);
   std::string title = plain(intro.substr(0, std::min(version, folded.find(" by "))));
   std::string race;
   for (const auto& word : { "terran", "protoss", "zerg" })
@@ -165,6 +175,7 @@ bool Opening::identify(Identity& player, const std::string& message) const
       return false;
   }
   player.aiIntro = intro;
+  player.aiVersion = versionLabel(intro, version);
   player.name = title;
   if (player.race == "U" && !race.empty()) player.race = race;
   return true;
@@ -191,12 +202,12 @@ void Opening::showName(int index, const Identity& player) const
       from != player.originalName || message != player.aiIntro) return;
   char* line = lines_ + index * lineBytes;
   std::string label;
-  // Preserve the engine's leading player-colour codes and the version credit.
+  // The version is already in the label. Keep the colour and author credit.
   for (int i = 0; i < lineBytes && line[i] && static_cast<unsigned char>(line[i]) < 32; ++i)
     label.push_back(line[i]);
   label += player.displayName();
-  const size_t version = versionStart(message);
-  if (version != std::string::npos) label += ":\x02 " + message.substr(version);
+  const auto author = lower(message).find(" by ");
+  if (author != std::string::npos) label += "\x02" + message.substr(author);
   if (label.size() < lineBytes) std::memcpy(line, label.c_str(), label.size()+1);
 }
 }
