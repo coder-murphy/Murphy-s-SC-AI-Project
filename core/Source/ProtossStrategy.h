@@ -2,6 +2,7 @@
 
 #include "IRaceStrategy.h"
 #include "ProtossArbiter.h"
+#include "ProtossMerge.h"
 
 #include <map>
 
@@ -16,8 +17,6 @@ namespace scai
 class ProtossStrategy : public IRaceStrategy
 {
 public:
-  ProtossStrategy();
-
   const char* raceName() const override { return "protoss"; }
   const char* aiName() const override { return "GPT Thuban v1.0"; }
   void reset() override;
@@ -43,7 +42,7 @@ private:
   int rescueShuttleId_ = -1;
   int rescueSince_ = 0;
   bool pickedUp_ = false;
-  int lastMergeFrame_;
+  ProtossMerge merge_;
   struct Flight
   {
     int health = -1;

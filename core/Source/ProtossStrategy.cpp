@@ -13,18 +13,13 @@ namespace scai
 {
 using namespace placement;
 
-ProtossStrategy::ProtossStrategy()
-  : lastMergeFrame_(-100000)
-{
-}
-
 void ProtossStrategy::reset()
 {
   probeWatch_.clear();
   rescueShuttleId_ = -1;
   rescueSince_ = 0;
   pickedUp_ = false;
-  lastMergeFrame_ = -100000;
+  merge_ = {};
   flights_.clear();
   arbiters_ = {};
 }
@@ -40,61 +35,17 @@ bool ProtossStrategy::isSpecialTrainType(BWAPI::UnitType type) const
          type == BWAPI::UnitTypes::Protoss_Dark_Archon;
 }
 
-static bool isMerging(BWAPI::Unit u)
-{
-  const BWAPI::Order ord = u->getOrder();
-  return ord == BWAPI::Orders::ArchonWarp || ord == BWAPI::Orders::DarkArchonMeld ||
-         ord == BWAPI::Orders::CompletingArchonSummon;
-}
-
 bool ProtossStrategy::hasIdleSpecialProducer(const Runtime& rt, BWAPI::UnitType type) const
 {
   // Keep the shared train channel available while the pair moves together.
-  if (!isSpecialTrainType(type) || rt.bb().frame - lastMergeFrame_ < 5 * 24) return false;
-  BWAPI::Player self = BWAPI::Broodwar->self();
-  if (!self) return false;
-  const BWAPI::UnitType producer = type.whatBuilds().first;
-  int ready = 0;
-  for (auto& u : self->getUnits())
-  {
-    if (!u || !u->exists() || u->getType() != producer || !u->isCompleted()) continue;
-    if (isMerging(u)) continue;
-    if (++ready >= 2) return true;
-  }
-  return false;
+  return isSpecialTrainType(type) && merge_.pick(rt, type).first;
 }
 
 bool ProtossStrategy::tryTrainSpecial(Runtime& rt, const Demand& d, int reserveM, int reserveG)
 {
   (void)reserveM;
   (void)reserveG;
-  BWAPI::Player self = BWAPI::Broodwar->self();
-  if (!self) return false;
-  const BWAPI::UnitType type = d.unit;
-  if (!isSpecialTrainType(type)) return false;
-  if (!rt.prereqsMet(type)) return false;
-
-  const BWAPI::UnitType producer = type.whatBuilds().first;
-  BWAPI::Unit first = nullptr;
-  for (auto& u : self->getUnits())
-  {
-    if (!u || !u->exists() || u->getType() != producer || !u->isCompleted()) continue;
-    if (isMerging(u)) continue;
-    if (!first) { first = u; continue; }
-    const BWAPI::TechType mergeTech = (type == BWAPI::UnitTypes::Protoss_Archon)
-                                        ? BWAPI::TechTypes::Archon_Warp
-                                        : BWAPI::TechTypes::Dark_Archon_Meld;
-    if (!rt.allowAction(ApmPriority::Critical)) return false;
-    lastMergeFrame_ = rt.bb().frame;
-    if (first->useTech(mergeTech, u))
-    {
-      rt.commitAction();
-      rt.recordEvent("cmd: merge " + type.getName());
-      return true;
-    }
-    return false;
-  }
-  return false;
+  return isSpecialTrainType(d.unit) && rt.prereqsMet(d.unit) && merge_.start(rt, d.unit);
 }
 
 namespace
@@ -627,6 +578,7 @@ void ProtossStrategy::microSpecialUnits(Runtime& rt)
   const int frame = BWAPI::Broodwar->getFrameCount();
   const int maxInterceptors = self->getUpgradeLevel(BWAPI::UpgradeTypes::Carrier_Capacity) > 0 ? 8 : 4;
   const int maxScarabs = self->getUpgradeLevel(BWAPI::UpgradeTypes::Reaver_Capacity) > 0 ? 10 : 5;
+  merge_.tick(rt, frame);
   const bool hasStorm = self->hasResearched(BWAPI::TechTypes::Psionic_Storm);
   BWAPI::Unitset aircraft;
   std::vector<BWAPI::Position> stormTargets, friends;
@@ -674,7 +626,7 @@ void ProtossStrategy::microSpecialUnits(Runtime& rt)
         rt.commitAction();
       continue;
     }
-    if (stormTargets.size() >= 3 && t == BWAPI::UnitTypes::Protoss_High_Templar && !isMerging(u) &&
+    if (stormTargets.size() >= 3 && t == BWAPI::UnitTypes::Protoss_High_Templar && !merge_.busy(u) &&
         u->getEnergy() >= 75 && frame - rt.stormFrame_ >= 20 && u->getOrder() != BWAPI::Orders::CastPsionicStorm)
     {
       // Find an enemy cluster of >= 3 non-building units within cast range (9 tiles).

@@ -115,6 +115,7 @@
     <ClInclude Include="Source\ProtossArbiter.h" />
     <ClInclude Include="Source\ProtossDrop.h" />
     <ClInclude Include="Source\ProtossGround.h" />
+    <ClInclude Include="Source\ProtossMerge.h" />
     <ClInclude Include="Source\IRaceStrategy.h" />
     <ClInclude Include="Source\RaceStrategyFactory.h" />
     <ClInclude Include="Source\TerranStrategy.h" />
