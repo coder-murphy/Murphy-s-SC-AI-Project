@@ -10,6 +10,7 @@
 
 #include "Executor.h"
 #include "ProtossDefense.h"
+#include "ProtossExpansion.h"
 #include "ProtossArbiter.h"
 #include "ProtossProduction.h"
 #include "RaceStrategyFactory.h"
@@ -1473,11 +1474,12 @@ void Runtime::sample()
     const BWAPI::Unitset& mins = BWAPI::Broodwar->getStaticMinerals();
     for (auto& m : mins)
     {
-      if (!m || !m->exists()) continue;
+      if (!m) continue;
       PlayerState::MineralSpot sp;
-      sp.tile = m->getTilePosition();
-      sp.pos = m->getPosition();
-      if (sp.tile.isValid()) b.mineralSpots.push_back(sp);
+      sp.tile = m->exists() && m->getTilePosition().isValid() ? m->getTilePosition() : m->getInitialTilePosition();
+      if (!sp.tile.isValid()) continue;
+      sp.pos = m->exists() && m->getPosition().isValid() ? m->getPosition() : tileCenterPos(sp.tile, 2, 1);
+      b.mineralSpots.push_back(sp);
     }
   }
 
@@ -1781,6 +1783,7 @@ void Runtime::refreshExpansionSites()
   if (!self) return;
   const BWAPI::UnitType depotType = self->getRace().getResourceDepot();
   if (!depotType.isValid() || depotType == BWAPI::UnitTypes::Unknown) return;
+  const bool nexus = depotType == BWAPI::UnitTypes::Protoss_Nexus;
   const BWAPI::TilePosition mainBase = b.selfBase.isValid() ? b.selfBase : self->getStartLocation();
   if (!mainBase.isValid()) return;
   const BWAPI::Position mainPos = tileCenterPos(mainBase, 4, 3);
@@ -1815,7 +1818,13 @@ void Runtime::refreshExpansionSites()
   {
     const BWAPI::Unitset& gs = BWAPI::Broodwar->getStaticGeysers();
     for (auto& g : gs)
-      if (g && g->exists() && g->getTilePosition().isValid()) geysers.push_back(g->getTilePosition());
+    {
+      if (!g) continue;
+      // The map's resource locations are known even before the scouting
+      // Probe gets vision. A fogged geyser has no live unit position.
+      const auto tile = g->exists() && g->getTilePosition().isValid() ? g->getTilePosition() : g->getInitialTilePosition();
+      if (tile.isValid()) geysers.push_back(tile);
+    }
   }
 
   // Known/suspected enemy bases for safety scoring.
@@ -1839,6 +1848,11 @@ void Runtime::refreshExpansionSites()
   };
   std::vector<RankedSite> ranked;
   std::vector<BWAPI::TilePosition> consumed;
+  // A mineral row can be mined from either side. Do not propose a second
+  // Nexus on its far side just because the two depot centres are far apart.
+  std::vector<BWAPI::TilePosition> served = depots;
+  for (const auto& pb : pendingBuilds_)
+    if (pb.type == depotType && pb.tile.isValid()) served.push_back(pb.tile);
 
   auto countClearMinerals = [&](const BWAPI::TilePosition& depotTile) -> int
   {
@@ -1858,8 +1872,7 @@ void Runtime::refreshExpansionSites()
     if (!desired.isValid()) return;
     const int desiredLevel = BWAPI::Broodwar->getGroundHeight(desired.x, desired.y) / 2;
 
-    // Collect same-elevation minerals & geysers around `desired` and find the mathematically
-    // optimal 4x3 CC tile (centered on the mineral arc + geyser, leaving Comsat addon room).
+    // Gather resources on this level before evaluating legal depot footprints.
     std::vector<BWAPI::TilePosition> clusterMins;
     std::vector<BWAPI::TilePosition> clusterGas;
     double sumX = 0.0;
@@ -1870,6 +1883,10 @@ void Runtime::refreshExpansionSites()
       const BWAPI::TilePosition& mt = b.mineralSpots[i].tile;
       if (!mt.isValid() || tileDist(mt, desired) > 11.5) continue;
       if ((BWAPI::Broodwar->getGroundHeight(mt.x, mt.y) / 2) != desiredLevel) continue;
+      if (nexus && std::any_of(served.begin(), served.end(), [&](const BWAPI::TilePosition& d) {
+        return tileCenterPos(d, 4, 3).getDistance(tileCenterPos(mt, 2, 1)) <= 10.5 * 32 &&
+               isSameElevationLineClear(d, mt, 2, 1);
+      })) continue;
       clusterMins.push_back(mt);
       sumX += (mt.x + 1.0) * 1.0;
       sumY += (mt.y + 0.5) * 1.0;
@@ -1893,10 +1910,15 @@ void Runtime::refreshExpansionSites()
     const int centY = static_cast<int>(sumY / sumW + 0.5);
     BWAPI::TilePosition build = BWAPI::TilePositions::None;
     double bestOptScore = -1e18;
+    int bestMinerals = 0, bestGas = 0;
+    std::unique_ptr<NexusMining> mining;
+    if (nexus) mining.reset(new NexusMining(centX, centY, desiredLevel, clusterMins, clusterGas));
+    // Search symmetrically around the centre, not the top-left corner of a 4x3 depot.
+    const int xOrigin = centX - (nexus ? 2 : 0), yOrigin = centY - (nexus ? 1 : 0);
 
-    for (int ty = centY - 8; ty <= centY + 8; ++ty)
+    for (int ty = yOrigin - 8; ty <= yOrigin + 8; ++ty)
     {
-      for (int tx = centX - 8; tx <= centX + 8; ++tx)
+      for (int tx = xOrigin - 8; tx <= xOrigin + 8; ++tx)
       {
         if (tx < 2 || ty < 2 || tx + 4 >= mw - 2 || ty + 3 >= mh - 2) continue;
         if ((BWAPI::Broodwar->getGroundHeight(tx, ty) / 2) != desiredLevel) continue;
@@ -1906,6 +1928,21 @@ void Runtime::refreshExpansionSites()
         const BWAPI::TilePosition cand(tx, ty);
         if (!BWAPI::Broodwar->canBuildHere(cand, depotType)) continue;
         if (!isFootprintFree(cand, depotType, false)) continue;
+
+        if (mining)
+        {
+          if (groundDistTiles(cand, 4, 3) < 0) continue;
+          int minerals, gas;
+          const double score = mining->score(cand, minerals, gas) + (isStartLoc && cand == desired ? 12 : 0);
+          if (minerals >= 4 && score > bestOptScore)
+          {
+            bestOptScore = score;
+            build = cand;
+            bestMinerals = minerals;
+            bestGas = gas;
+          }
+          continue;
+        }
 
         const double dcx = tx + 2.0;
         const double dcy = ty + 1.5;
@@ -2011,15 +2048,16 @@ void Runtime::refreshExpansionSites()
     const int gDist = groundDistTiles(build, 4, 3);
     if (gDist < 0) return;
 
-    const int minNear = countClearMinerals(build);
+    const int minNear = nexus ? bestMinerals : countClearMinerals(build);
     if (minNear < 4) return;
 
-    int gasNear = 0;
-    for (size_t i = 0; i < geysers.size(); ++i)
-      if (tileDist(geysers[i], build) <= 10.5 && isSameElevationLineClear(build, geysers[i], 4, 2))
-        ++gasNear;
+    int gasNear = bestGas;
+    if (!nexus)
+      for (const auto& gt : geysers)
+        if (tileDist(gt, build) <= 10.5 && isSameElevationLineClear(build, gt, 4, 2)) ++gasNear;
 
     consumed.push_back(build);
+    if (nexus) served.push_back(build);
 
     // Safety evaluation:
     //   - Penalize sites closer to the enemy base than to our main base.
