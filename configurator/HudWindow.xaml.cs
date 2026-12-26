@@ -62,6 +62,7 @@ public partial class HudWindow : Window
     {
         if (clientDir != _clientDir)
         {
+            LineupText.Visibility = Visibility.Collapsed;
             foreach (var lane in _lanes) lane.Items.Clear();
             QueueSummary.Text = "5 通道";
         }
@@ -197,6 +198,8 @@ public partial class HudWindow : Window
 
             var aiName = GS("aiName");
             AiTitleText.Text = string.IsNullOrWhiteSpace(aiName) ? "SC AI · HUD" : aiName.ToUpperInvariant();
+            LineupText.Text = ReviewPlayer.LiveLineup(r);
+            LineupText.Visibility = LineupText.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
 
             int secs = GI("seconds");
             GameTimeText.Text = $"{secs / 60:00}:{secs % 60:00}";

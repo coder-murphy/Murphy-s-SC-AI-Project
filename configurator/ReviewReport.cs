@@ -28,6 +28,8 @@ internal sealed class ReviewPlayer
 {
     public int Id { get; set; }
     public string Name { get; set; } = "";
+    public string OriginalName { get; set; } = "";
+    public string AiIntro { get; set; } = "";
     public string Race { get; set; } = "";
     public string Side { get; set; } = "";
     public double? PeakArmy { get; set; }
@@ -41,6 +43,32 @@ internal sealed class ReviewPlayer
     public int? LostG { get; set; }
     public int[][] Visits { get; set; } = [];
     public double? Loss => LostM + 1.5 * LostG;
+    public string Label => NameWithRace(Name, Race);
+    public string Details => AiIntro.Length == 0 ? Label : $"{Label}  ·  {OriginalName}\n{AiIntro}";
+    public static string NameWithRace(string name, string race)
+    {
+        string faction = race switch
+        {
+            "P" or "Protoss" => "Protoss", "Z" or "Zerg" => "Zerg", "T" or "Terran" => "Terran", _ => "Unknown"
+        };
+        return name.EndsWith($"({faction})", StringComparison.OrdinalIgnoreCase) ? name : $"{name}({faction})";
+    }
+
+    public static string LiveLineup(JsonElement state)
+    {
+        var lines = new List<string>();
+        void Team(string field, string label)
+        {
+            if (!state.TryGetProperty(field, out var team) || team.ValueKind != JsonValueKind.Array) return;
+            var titles = team.EnumerateArray().Where(p => p.TryGetProperty("displayName", out _))
+                .Select(p => p.GetProperty("displayName").GetString()).Where(n => !string.IsNullOrWhiteSpace(n));
+            var names = string.Join("  ·  ", titles);
+            if (names.Length > 0) lines.Add($"{label}  {names}");
+        }
+        Team("allies", "盟友");
+        Team("enemies", "敌方");
+        return string.Join("\n", lines);
+    }
     public string Role => Side switch { "self" => "我方", "ally" => "盟友", _ => "敌方" };
     public string Faction => Race switch
     {
@@ -143,10 +171,10 @@ internal sealed class ReviewReport
             LostM = Totals?.SelfLostM, LostG = Totals?.SelfLostG, WorkersLost = Totals?.SelfWorkersLost,
             BasesLost = Totals?.SelfBasesLost }];
         foreach (var ally in Meta.Allies.OfType<ReviewPlayer>())
-            roster.Add(new() { Name = ally.Name, Race = ally.Race, Side = "ally",
+            roster.Add(new() { Id = ally.Id, Name = ally.Name, Race = ally.Race, Side = "ally", OriginalName = ally.OriginalName, AiIntro = ally.AiIntro,
                 LostM = Meta.Allies.Length == 1 ? Totals?.AllyLostM : null, LostG = Meta.Allies.Length == 1 ? Totals?.AllyLostG : null });
         foreach (var enemy in Meta.Enemies.OfType<ReviewPlayer>())
-            roster.Add(new() { Name = enemy.Name, Race = enemy.Race, Side = "enemy",
+            roster.Add(new() { Id = enemy.Id, Name = enemy.Name, Race = enemy.Race, Side = "enemy", OriginalName = enemy.OriginalName, AiIntro = enemy.AiIntro,
                 LostM = Meta.Enemies.Length == 1 ? Totals?.EnemyLostM : null, LostG = Meta.Enemies.Length == 1 ? Totals?.EnemyLostG : null });
         return roster.ToArray();
     }
@@ -154,7 +182,7 @@ internal sealed class ReviewReport
 
 internal sealed record ReviewEntry(ReportMeta Meta, string? File, string? HistoryTimestamp = null)
 {
-    public string Label => $"{Meta.Timestamp}   ·   {Meta.PlayerId}   ·   {Meta.MapTitle}   ·   {Meta.Result}" +
+    public string Label => $"{Meta.Timestamp}   ·   {ReviewPlayer.NameWithRace(Meta.PlayerId, Meta.SelfRace)}   ·   {Meta.MapTitle}   ·   {Meta.Result}" +
                            (File == null ? "  (仅战绩)" : "");
     public string Key => KeyAt(Meta.Timestamp);
     public string KeyAt(string timestamp) => $"{timestamp}|{Meta.PlayerId}|{Meta.Map}|{Meta.DurationSec}";

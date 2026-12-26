@@ -92,6 +92,7 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="Source\Dll.cpp" />
+    <ClCompile Include="Source\BwaiNames.cpp" />
     <ClCompile Include="Source\Json.cpp" />
     <ClCompile Include="Source\Runtime.cpp" />
     <ClCompile Include="Source\Executor.cpp" />
@@ -104,6 +105,7 @@
   <ItemGroup>
     <ClInclude Include="Source\Json.h" />
     <ClInclude Include="Source\Runtime.h" />
+    <ClInclude Include="Source\BwaiNames.h" />
     <ClInclude Include="Source\Executor.h" />
     <ClInclude Include="Source\ScAiModule.h" />
     <ClInclude Include="Source\PlacementUtil.h" />

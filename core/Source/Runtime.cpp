@@ -670,7 +670,8 @@ void Runtime::resetRuntime()
   matchSelfRace_.clear();
   matchSelfRaceShort_.clear();
   matchMapName_.clear();
-  matchParticipants_.clear();
+  reviewPlayers_.clear();
+  bwaiOpening_ = bwai::Opening();
   battles_.clear();
   timeline_.clear();
   nextBattleId_ = 1;
@@ -825,6 +826,7 @@ void Runtime::onFrame()
   if (BWAPI::Broodwar->isReplay()) return;
   if (exec_) exec_->tick(*this);
   const int frame = BWAPI::Broodwar->getFrameCount();
+  if (frame <= bwai::Opening::lastFrame && frame % 4 == 0) readBwaiAnnouncements();
   if (frame % evalEvery_ == 0) tickPlan();
 }
 
@@ -847,8 +849,9 @@ void Runtime::onEnd(bool isWinner)
 
 void Runtime::onPlayerLeft(BWAPI::Player player)
 {
-  if (player)
-    logLine("player left: " + player->getName());
+  if (!player) return;
+  const auto it = reviewPlayers_.find(player->getID());
+  logLine("player left: " + (it == reviewPlayers_.end() ? player->getName() : it->second.displayName()));
 }
 
 // ---------------------------------------------------------------- Plan loading
@@ -2123,6 +2126,15 @@ std::string jsonEsc(const std::string& v)
   return r;
 }
 
+std::string identityFields(const bwai::Identity& player)
+{
+  std::string s = "\"name\":\"" + jsonEsc(player.name) + "\",\"race\":\"" + player.race +
+                  "\",\"displayName\":\"" + jsonEsc(player.displayName()) + "\"";
+  if (!player.aiIntro.empty())
+    s += ",\"originalName\":\"" + jsonEsc(player.originalName) + "\",\"aiIntro\":\"" + jsonEsc(player.aiIntro) + "\"";
+  return s;
+}
+
 // A demand disappears when its command is accepted. Sample actual production
 // separately so the HUD keeps showing each producer until the work finishes.
 void appendProductionQueue(std::string& s, const Runtime& rt)
@@ -2219,6 +2231,8 @@ void Runtime::exportStateSnapshot()
   s.reserve(4096);
   s += "{\n";
   s += std::string("  \"aiName\": \"") + raceStrategy_->aiName() + "\",\n";
+  s += "  \"allies\": " + participantList("ally") + ",\n";
+  s += "  \"enemies\": " + participantList("enemy") + ",\n";
   s += "  \"frame\": " + std::to_string(b.frame) + ",\n";
   s += "  \"seconds\": " + std::to_string(static_cast<int>(b.seconds)) + ",\n";
   s += "  \"minerals\": " + std::to_string(b.minerals) + ",\n";
@@ -2972,28 +2986,8 @@ void Runtime::exportMatchReport(bool isFinal, bool isWinner)
   s += "    \"selfBase\": "; appendTile(s, bb_.selfBase); s += ",\n";
   s += "    \"allyBase\": "; appendTile(s, bb_.allyBase); s += ",\n";
   s += "    \"enemyBase\": "; appendTile(s, bb_.enemyBase); s += ",\n";
-  s += "    \"allies\": [";
-  bool firstP = true;
-  for (size_t i = 0; i < matchParticipants_.size(); ++i)
-  {
-    if (!matchParticipants_[i].isAlly) continue;
-    if (!firstP) s += ", ";
-    firstP = false;
-    s += "{\"name\": \"" + jsonEsc(matchParticipants_[i].name) + "\", \"race\": \"" +
-         jsonEsc(matchParticipants_[i].raceShort) + "\"}";
-  }
-  s += "],\n";
-  s += "    \"enemies\": [";
-  firstP = true;
-  for (size_t i = 0; i < matchParticipants_.size(); ++i)
-  {
-    if (matchParticipants_[i].isAlly) continue;
-    if (!firstP) s += ", ";
-    firstP = false;
-    s += "{\"name\": \"" + jsonEsc(matchParticipants_[i].name) + "\", \"race\": \"" +
-         jsonEsc(matchParticipants_[i].raceShort) + "\"}";
-  }
-  s += "]\n";
+  s += "    \"allies\": " + participantList("ally") + ",\n";
+  s += "    \"enemies\": " + participantList("enemy") + "\n";
   s += "  },\n";
 
   s += "  \"totals\": {\n";
@@ -3047,8 +3041,8 @@ void Runtime::exportMatchReport(bool isFinal, bool isWinner)
     if (!firstReview) s += ",\n";
     firstReview = false;
     s += "    {\"id\":" + std::to_string(entry.first) + ",\"side\":\"" + d.side +
-         "\",\"name\":\"" + jsonEsc(d.name) + "\",\"race\":\"" + d.race +
-         "\",\"kills\":" + std::to_string(d.kills) + ",\"deaths\":" + std::to_string(d.deaths) +
+         "\"," + identityFields(d) +
+         ",\"kills\":" + std::to_string(d.kills) + ",\"deaths\":" + std::to_string(d.deaths) +
          ",\"killedValue\":" + fmtFixed1(d.killedValue) + ",\"deadValue\":" + fmtFixed1(d.deadValue) +
          ",\"lostM\":" + std::to_string(d.lostM) + ",\"lostG\":" + std::to_string(d.lostG) +
          ",\"workersLost\":" + std::to_string(d.workersLost) + ",\"basesLost\":" + std::to_string(d.basesLost) +
@@ -3198,12 +3192,11 @@ void Runtime::captureMatchParticipants()
   matchSelfRace_ = raceToFull(self->getRace());
   matchSelfRaceShort_ = raceToShort(self->getRace());
   matchMapName_ = BWAPI::Broodwar->mapName();
-  matchParticipants_.clear();
   reviewPlayers_.clear();
   reviewTerrain_.clear();
   nextReviewFrame_ = 0;
   auto& me = reviewPlayers_[self->getID()];
-  me.name = matchSelfName_;
+  me.name = me.originalName = matchSelfName_;
   me.race = matchSelfRaceShort_;
   me.side = "self";
   battles_.clear();
@@ -3231,26 +3224,53 @@ void Runtime::captureMatchParticipants()
     const bool ally = p->isAlly(self);
     const bool enemy = p->isEnemy(self);
     if (!ally && !enemy) continue;
-    MatchParticipant mp;
-    mp.playerId = p->getID();
-    mp.name = p->getName();
-    mp.raceShort = raceToShort(p->getRace());
-    mp.isAlly = ally;
-    matchParticipants_.push_back(mp);
-    auto& review = reviewPlayers_[mp.playerId];
-    review.name = mp.name;
-    review.race = mp.raceShort;
+    auto& review = reviewPlayers_[p->getID()];
+    review.name = review.originalName = p->getName();
+    review.race = raceToShort(p->getRace());
     review.side = ally ? "ally" : "enemy";
+    review.computer = p->getType() == BWAPI::PlayerTypes::Computer;
+  }
+  if (std::any_of(reviewPlayers_.begin(), reviewPlayers_.end(),
+                  [](const auto& entry) { return entry.second.computer; }))
+    bwaiOpening_.begin();
+}
+
+bool Runtime::identifyBwai(int playerId, const std::string& message)
+{
+  auto it = reviewPlayers_.find(playerId);
+  if (it == reviewPlayers_.end() || !it->second.computer) return false;
+  auto& player = it->second;
+  if (!player.aiIntro.empty()) return player.aiIntro == message;
+  if (!bwaiOpening_.identify(player, message)) return false;
+  logLine("BWAI " + player.originalName + " -> " + player.displayName() + " [" + player.aiIntro + "]");
+  lastReportExportFrame_ = -100000; // Publish names on the next plan tick.
+  return true;
+}
+
+void Runtime::readBwaiAnnouncements()
+{
+  for (int i = 0; i < bwai::Opening::lineCount; ++i)
+  {
+    std::string sender, message;
+    if (!bwaiOpening_.readLine(i, sender, message)) continue;
+    int id = -1;
+    for (const auto& entry : reviewPlayers_)
+    {
+      if (entry.second.originalName != sender) continue;
+      if (id >= 0) { id = -1; break; } // Ambiguous source. Never guess by race.
+      id = entry.first;
+    }
+    if (id >= 0 && identifyBwai(id, message))
+      bwaiOpening_.showName(i, reviewPlayers_.at(id));
   }
 }
 
 void Runtime::updateParticipantRaces()
 {
-  for (size_t i = 0; i < matchParticipants_.size(); ++i)
+  for (auto& entry : reviewPlayers_)
   {
-    MatchParticipant& mp = matchParticipants_[i];
-    if (mp.raceShort != "U") continue;
-    BWAPI::Player p = BWAPI::Broodwar->getPlayer(mp.playerId);
+    if (entry.second.race != "U") continue;
+    BWAPI::Player p = BWAPI::Broodwar->getPlayer(entry.first);
     if (!p) continue;
     std::string r = raceToShort(p->getRace());
     if (r == "U")
@@ -3262,12 +3282,22 @@ void Runtime::updateParticipantRaces()
         if (ur != "U") { r = ur; break; }
       }
     }
-    if (r != "U")
-    {
-      mp.raceShort = r;
-      reviewPlayers_[mp.playerId].race = r;
-    }
+    if (r != "U") entry.second.race = r;
   }
+}
+
+std::string Runtime::participantList(const char* side, std::string* races) const
+{
+  std::string out = "[";
+  for (const auto& entry : reviewPlayers_)
+  {
+    const auto& player = entry.second;
+    if (player.side != side) continue;
+    if (races) *races += player.race;
+    if (out.size() > 1) out += ",";
+    out += "{\"id\":" + std::to_string(entry.first) + "," + identityFields(player) + "}";
+  }
+  return out + "]";
 }
 
 void Runtime::recordMatchResult(bool isWinner)
@@ -3276,26 +3306,14 @@ void Runtime::recordMatchResult(bool isWinner)
   updateParticipantRaces();
   if (matchSelfName_.empty()) return;
 
-  std::vector<MatchParticipant> allies;
-  std::vector<MatchParticipant> enemies;
-  for (size_t i = 0; i < matchParticipants_.size(); ++i)
-  {
-    if (matchParticipants_[i].isAlly) allies.push_back(matchParticipants_[i]);
-    else enemies.push_back(matchParticipants_[i]);
-  }
-  if (enemies.empty()) return;
-
-  const size_t myTeamCount = 1 + allies.size();
-  const size_t enemyTeamCount = enemies.size();
-  const std::string category = (myTeamCount == 1 && enemyTeamCount == 1)
-                                   ? "1v1"
-                                   : ((myTeamCount == 2 && enemyTeamCount == 2) ? "2v2" : "skirmish");
-
-  std::string myTeam;
-  for (size_t i = 0; i < allies.size(); ++i) myTeam += allies[i].raceShort;
+  std::string myTeam, enemyTeam;
+  const std::string allies = participantList("ally", &myTeam);
+  const std::string enemies = participantList("enemy", &enemyTeam);
+  if (enemyTeam.empty()) return;
   myTeam += matchSelfRaceShort_;
-  std::string enemyTeam;
-  for (size_t i = 0; i < enemies.size(); ++i) enemyTeam += enemies[i].raceShort;
+  const std::string category = (myTeam.size() == 1 && enemyTeam.size() == 1)
+                                   ? "1v1"
+                                   : ((myTeam.size() == 2 && enemyTeam.size() == 2) ? "2v2" : "skirmish");
 
   const std::string title = matchSelfName_ + "(" + matchSelfRace_ + ")";
   BWAPI::Player self = BWAPI::Broodwar->self();
@@ -3316,20 +3334,8 @@ void Runtime::recordMatchResult(bool isWinner)
   line += "\"category\":\"" + category + "\",";
   line += "\"myTeam\":\"" + jsonEsc(myTeam) + "\",";
   line += "\"enemyTeam\":\"" + jsonEsc(enemyTeam) + "\",";
-  line += "\"allies\":[";
-  for (size_t i = 0; i < allies.size(); ++i)
-  {
-    if (i) line += ",";
-    line += "{\"name\":\"" + jsonEsc(allies[i].name) + "\",\"race\":\"" + jsonEsc(allies[i].raceShort) + "\"}";
-  }
-  line += "],";
-  line += "\"enemies\":[";
-  for (size_t i = 0; i < enemies.size(); ++i)
-  {
-    if (i) line += ",";
-    line += "{\"name\":\"" + jsonEsc(enemies[i].name) + "\",\"race\":\"" + jsonEsc(enemies[i].raceShort) + "\"}";
-  }
-  line += "],";
+  line += "\"allies\":" + allies + ",";
+  line += "\"enemies\":" + enemies + ",";
   line += "\"apmMode\":\"" + jsonEsc(apm_.mode()) + "\",";
   line += "\"score\":" + std::to_string(score);
   line += "}\n";
@@ -4579,6 +4585,8 @@ void Runtime::onReceiveText(BWAPI::Player player, const std::string& text)
   if (!BWAPI::Broodwar->self() || !player) return;
   const int selfId = BWAPI::Broodwar->self()->getID();
   const int pid = player->getID();
+  if (BWAPI::Broodwar->getFrameCount() <= bwai::Opening::lastFrame && identifyBwai(pid, text))
+    return;
   if (pid == selfId || player->isAlly(BWAPI::Broodwar->self()))
   {
     parsePlayerOrder(text, bb_.seconds);

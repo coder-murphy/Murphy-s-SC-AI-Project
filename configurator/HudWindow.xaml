@@ -73,6 +73,7 @@
                                 <RowDefinition Height="Auto" />
                                 <RowDefinition Height="Auto" />
                                 <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
                             </Grid.RowDefinitions>
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
@@ -104,6 +105,8 @@
                                 <TextBlock x:Name="ApmStatsText" Text="APM 0/550 · BW 0 · 限 0" FontSize="10.5" FontFamily="Consolas"
                                            Foreground="#CBD5E1" VerticalAlignment="Center" />
                             </StackPanel>
+                            <TextBlock x:Name="LineupText" Grid.Row="3" Grid.ColumnSpan="2" Visibility="Collapsed"
+                                       Margin="0,5,0,0" TextWrapping="Wrap" FontSize="11.5" Foreground="#AACBE4"/>
                         </Grid>
                     </Border>
 

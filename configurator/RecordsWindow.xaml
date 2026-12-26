@@ -244,6 +244,12 @@
                           Background="#0E1522" RowBackground="#111926" AlternatingRowBackground="#151F30"
                           Foreground="#E2E8F0" BorderBrush="#233247" HorizontalGridLinesBrush="#1F2B3E"
                           FontFamily="Consolas" FontSize="11.5">
+                    <DataGrid.CellStyle>
+                        <Style TargetType="DataGridCell" BasedOn="{StaticResource {x:Type DataGridCell}}">
+                            <Setter Property="Padding" Value="7,4" />
+                            <Setter Property="VerticalContentAlignment" Value="Center"/>
+                        </Style>
+                    </DataGrid.CellStyle>
                     <DataGrid.RowStyle>
                         <Style TargetType="DataGridRow" BasedOn="{StaticResource {x:Type DataGridRow}}">
                             <EventSetter Event="MouseDoubleClick" Handler="ReviewRow_DoubleClick"/>
@@ -260,10 +266,10 @@
                         </Style>
                     </DataGrid.ColumnHeaderStyle>
                     <DataGrid.Columns>
-                        <DataGridTextColumn Header="时间" Binding="{Binding Timestamp}" Width="172" />
-                        <DataGridTextColumn Header="类型" Binding="{Binding CategoryLabel}" Width="88" />
-                        <DataGridTextColumn Header="阵容" Binding="{Binding Lineup}" Width="92" />
-                        <DataGridTextColumn Header="结果" Binding="{Binding ResultLabel}" Width="58">
+                        <DataGridTextColumn Header="时间" Binding="{Binding Timestamp}" Width="154" />
+                        <DataGridTextColumn Header="类型" Binding="{Binding CategoryLabel}" Width="86" />
+                        <DataGridTextColumn Header="阵容" Binding="{Binding Lineup}" Width="84" />
+                        <DataGridTextColumn Header="结果" Binding="{Binding ResultLabel}" Width="48">
                             <DataGridTextColumn.ElementStyle>
                                 <Style TargetType="TextBlock">
                                     <Setter Property="FontWeight" Value="Bold" />
@@ -280,9 +286,22 @@
                                 </Style>
                             </DataGridTextColumn.ElementStyle>
                         </DataGridTextColumn>
-                        <DataGridTextColumn Header="时长" Binding="{Binding DurationText}" Width="66" />
-                        <DataGridTextColumn Header="地图" Binding="{Binding Map}" Width="160" />
-                        <DataGridTextColumn Header="对手" Binding="{Binding OpponentsText}" Width="*" MinWidth="120" />
+                        <DataGridTextColumn Header="时长" Binding="{Binding DurationText}" Width="60" />
+                        <DataGridTextColumn Header="地图" Binding="{Binding Map}" Width="130">
+                            <DataGridTextColumn.ElementStyle>
+                                <Style TargetType="TextBlock">
+                                    <Setter Property="TextWrapping" Value="Wrap"/>
+                                </Style>
+                            </DataGridTextColumn.ElementStyle>
+                        </DataGridTextColumn>
+                        <DataGridTextColumn Header="对手" Binding="{Binding OpponentsText}" Width="*" MinWidth="140">
+                            <DataGridTextColumn.ElementStyle>
+                                <Style TargetType="TextBlock">
+                                    <Setter Property="TextWrapping" Value="Wrap"/>
+                                    <Setter Property="ToolTip" Value="{Binding OpponentsText}"/>
+                                </Style>
+                            </DataGridTextColumn.ElementStyle>
+                        </DataGridTextColumn>
                     </DataGrid.Columns>
                 </DataGrid>
             </Grid>

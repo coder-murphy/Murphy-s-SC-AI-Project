@@ -184,7 +184,7 @@ public partial class RecordsWindow : Window
                             {
                                 var ename = enemy.TryGetProperty("name", out var nEl) ? (nEl.GetString() ?? "?") : "?";
                                 var erace = enemy.TryGetProperty("race", out var rEl) ? (rEl.GetString() ?? "U") : "U";
-                                oppNames.Add($"{ename}({erace})");
+                                oppNames.Add(ReviewPlayer.NameWithRace(ename, erace));
                                 oppRaces.Add(erace);
                             }
                         }
@@ -208,7 +208,7 @@ public partial class RecordsWindow : Window
                             ResultLabel = win ? "胜" : "负",
                             DurationText = $"{dur / 60:D2}:{dur % 60:D2}",
                             Map = map,
-                            OpponentsText = string.Join(", ", oppNames)
+                            OpponentsText = string.Join("\n", oppNames)
                         });
                         latest = agg;
                     }

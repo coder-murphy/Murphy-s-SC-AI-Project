@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "IRaceStrategy.h"
+#include "BwaiNames.h"
 #include "Json.h"
 #include "GroundRoute.h"
 
@@ -326,19 +327,11 @@ public:
   int stormFrame_ = -10000;
   BWAPI::UnitType priorityProduction_ = BWAPI::UnitTypes::None;
 
-  struct MatchParticipant
-  {
-    int playerId;
-    std::string name;
-    std::string raceShort;  // "T", "Z", "P", or "U"
-    bool isAlly;
-    MatchParticipant() : playerId(-1), isAlly(false) {}
-  };
   std::string matchSelfName_;
   std::string matchSelfRace_;       // "Terran" / "Zerg" / "Protoss" / "Unknown"
   std::string matchSelfRaceShort_;  // "T" / "Z" / "P" / "U"
   std::string matchMapName_;
-  std::vector<MatchParticipant> matchParticipants_;
+  bwai::Opening bwaiOpening_;
   bool matchRecorded_;
 
   // Opening worker scouts (7 workers: 1 scout; >6-player maps at 10 workers: 2nd scout).
@@ -501,9 +494,9 @@ public:
 private:
   // Match-report data only. Individual kill credit comes from BWAPI counters,
   // never from assigning all enemy deaths to the reporting bot.
-  struct PlayerReview
+  struct PlayerReview : bwai::Identity
   {
-    std::string name, race, side;
+    std::string side;
     int lostM = 0, lostG = 0, workersLost = 0, basesLost = 0;
     int kills = 0, deaths = 0;
     double killedValue = 0, deadValue = 0, peakArmy = 0;
@@ -548,6 +541,9 @@ private:
   void exportStateSnapshot();
   void exportBlackBox();
   void captureMatchParticipants();
+  void readBwaiAnnouncements();
+  bool identifyBwai(int playerId, const std::string& message);
+  std::string participantList(const char* side, std::string* races = nullptr) const;
   void updateParticipantRaces();
   void recordMatchResult(bool isWinner);
   void rebuildMatchRecordsJson();

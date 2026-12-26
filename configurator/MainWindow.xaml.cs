@@ -487,6 +487,8 @@ public partial class MainWindow : Window
                 sb.AppendLine($"未完工建筑: {uf.GetArrayLength()}");
             if (r.TryGetProperty("expansionSites", out var es) && es.ValueKind == JsonValueKind.Array)
                 sb.AppendLine($"扩张候选 : {es.GetArrayLength()}   可见敌人: {G("visibleEnemies")}");
+            var lineup = ReviewPlayer.LiveLineup(r);
+            if (lineup.Length != 0) sb.AppendLine(lineup);
 
             var bb = Path.Combine(writeDir, "blackbox.json");
             if (File.Exists(bb))

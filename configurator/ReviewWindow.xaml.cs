@@ -160,7 +160,7 @@ public partial class ReviewWindow : Window
             var totals = report.Totals;
             MapTitle.Text = m.MapTitle;
             MapTitle.ToolTip = m.MapTitle;
-            Lineup.Text = $"{m.PlayerId}   ·   {1 + m.Allies.Length} v {m.Enemies.Length}";
+            Lineup.Text = $"{ReviewPlayer.NameWithRace(m.PlayerId, m.SelfRace)}   ·   {1 + m.Allies.Length} v {m.Enemies.Length}";
             Result.Text = m.Result;
             Result.Foreground = m.Winner == null ? Cyan : m.Winner.Value ? Green : Red;
             Duration.Text = ReviewReport.Time(m.DurationSec);
@@ -248,7 +248,7 @@ public partial class ReviewWindow : Window
             var p = _roster[i];
             var color = p.Side == "self" ? Cyan : p.Side == "ally" ? Ally : Red;
             var row = new Grid();
-            foreach (var width in new[] { new GridLength(45), new GridLength(1, GridUnitType.Star), new GridLength(55),
+            foreach (var width in new[] { new GridLength(56), new GridLength(1.3, GridUnitType.Star),
                          new GridLength(1.15, GridUnitType.Star), new GridLength(75) })
                 row.ColumnDefinitions.Add(new() { Width = width });
             void Column(int n, UIElement element)
@@ -261,9 +261,9 @@ public partial class ReviewWindow : Window
                 Text = text, Foreground = brush, TextTrimming = TextTrimming.CharacterEllipsis,
                 VerticalAlignment = VerticalAlignment.Center, FontSize = 13
             };
-            Column(0, Label(p.Role, color));
-            Column(1, Label(p.Name, Brushes.White));
-            Column(2, Label(p.Faction, Dim));
+            bool duplicate = _roster.Any(other => other != p && other.Label == p.Label && other.Id != p.Id);
+            Column(0, Label(duplicate ? $"{p.Role} #{p.Id}" : p.Role, color));
+            Column(1, Label(p.Label, Brushes.White));
             var value = Value(p);
             bool perfect = !_lossMetric && p.KilledValue > 0 && p.DeadValue == 0 && !(p.Loss > 0);
             var bar = new Grid { Height = 9 };
@@ -274,19 +274,19 @@ public partial class ReviewWindow : Window
             Grid.SetColumnSpan(track, 2);
             bar.Children.Add(track);
             bar.Children.Add(new Border { CornerRadius = new(4), Background = color });
-            if (_report.Totals != null) Column(3, bar);
+            if (_report.Totals != null) Column(2, bar);
             string metric = perfect ? "无损" : value?.ToString(_lossMetric ? "N0" : "0.00'×'") ?? "—";
             var number = Label(metric, color);
             number.HorizontalAlignment = HorizontalAlignment.Right;
-            Column(4, number);
+            Column(3, number);
             var button = new Button
             {
                 Height = 37, Padding = new(10,0,10,0), Margin = new(0,1,0,1), BorderThickness = new(0),
                 Style = (Style)FindResource("MaterialDesignFlatButton"), Background = i == _player ? Paint(0x1B344A) : Brushes.Transparent,
                 HorizontalContentAlignment = HorizontalAlignment.Stretch, Content = row,
                 ToolTip = p.KilledValue + p.DeadValue > 0
-                    ? $"{p.Name}  ·  计分价值\n击毁  {p.KilledValue:N0}      阵亡  {p.DeadValue:N0}\n水晶 + 1.5 × 瓦斯"
-                    : p.Name
+                    ? $"{p.Details}\n击毁  {p.KilledValue:N0}      阵亡  {p.DeadValue:N0}\n水晶 + 1.5 × 瓦斯"
+                    : p.Details
             };
             int index = i;
             button.Click += (_, _) => { _player = index; RenderPlayers(); DrawMap(); };
@@ -294,7 +294,8 @@ public partial class ReviewWindow : Window
         }
 
         var selected = _roster[_player];
-        PlayerTitle.Text = $"{selected.Name}   ·   {selected.Faction}";
+        PlayerTitle.Text = selected.Label;
+        PlayerTitle.ToolTip = selected.Details;
         if (_report.Totals == null)
         {
             Brief.Text = $"{selected.Role}    {selected.Faction}\n地图    {_report.Meta.MapTitle}\n对局时长    {Duration.Text}";
@@ -313,7 +314,8 @@ public partial class ReviewWindow : Window
     {
         if (_report?.Totals == null) { Heat.Source = null; return; }
         var p = _roster[_player];
-        HeatName.Text = _report.Legacy ? "我方中心采样" : p.Name;
+        HeatName.Text = _report.Legacy ? "我方中心采样" : p.Label;
+        HeatName.ToolTip = _report.Legacy ? null : p.Details;
         Heat.Source = Heatmap(_report, p, SelectedBattle);
         bool empty = _report.Legacy ? !_report.Timeline.Any(t => t.ArmyCenter is { Length: >= 2 }) : p.Visits.Length == 0;
         MapHint.Text = Heat.Source == null ? "没有可用的地图坐标" : "尚无移动采样";

@@ -161,6 +161,12 @@ configurator\bin\Release\net11.0-windows\ScAiConfigurator.exe
 - **势力简报和路径热力图** 随选中的玩家切换。每 72 帧（约 3 游戏秒）采样一次可见作战单位，位置发生变化才在落点所在的 4 × 4 格区域累计一次。热图展示整局的移动分布，失去视野期间不补画路径。
 - 旧版详细战报可显示阵营战损和我方每分钟的部队中心，地图范围按已有坐标估计。只有历史胜负记录的对局显示阵容和结果，不推算个人战损或路线。
 
+#### BWAI 电脑名称
+
+开局前 60 个游戏秒内，AI 模块根据电脑实际发出的脚本报幕识别名称。比如 `Fenris Brood` 报出 `Rocky II Zerg v2.7a` 后，态势窗、战绩表和复盘会显示 `Rocky II(Zerg)`。在复盘中悬停玩家行可查看原电脑名和完整报幕。未识别的电脑沿用原名，已有战绩不会被回填。
+
+模块接收 [BWAPI 玩家消息](https://bwapi.github.io/class_b_w_a_p_i_1_1_a_i_module.html)，也会检查经典版 StarCraft 1.16.1 的[本机屏幕文字](https://www.scrmaps.com/tutorials/reference/offsets)。只改写与电脑名和脚本报幕都匹配的本机提示行，保留玩家颜色和版本信息。原生玩家槽位、外交菜单、结算界面和其他客户端的名字保持原样。同名脚本按玩家 ID 分别统计。
+
 ---
 
 ## 路线图（Roadmap）
