@@ -3,6 +3,7 @@ import path from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
+import type { RecentMatch } from './src/model/types';
 
 const REPO_ROOT = path.resolve(__dirname, '..');
 const PLANS_DIR = path.join(REPO_ROOT, 'plans');
@@ -73,6 +74,48 @@ function readEditorConfig(): { clientDir: string } {
     }
   }
   return { clientDir: '' };
+}
+
+// Reuse the telemetry poll. Only re-read the bounded tail after a match is appended.
+let recentCache: { key: string; matches: RecentMatch[] } | undefined;
+
+function recentMatches(writeDir: string): RecentMatch[] | null {
+  const file = path.join(writeDir, 'match-history.jsonl');
+  try {
+    const stat = fs.statSync(file, { throwIfNoEntry: false });
+    if (!stat) return [];
+    const key = `${file}:${stat.size}:${stat.mtimeMs}`;
+    if (key === recentCache?.key) return recentCache.matches;
+    const tail = Buffer.alloc(Math.min(stat.size, 32 * 1024));
+    const fd = fs.openSync(file, 'r');
+    let bytes: number;
+    try {
+      bytes = fs.readSync(fd, tail, 0, tail.length, stat.size - tail.length);
+    } finally {
+      fs.closeSync(fd);
+    }
+    const matches: RecentMatch[] = [];
+    for (const line of tail.toString('utf8', 0, bytes).split(/\r?\n/).reverse()) {
+      if (!line) continue;
+      try {
+        const r = JSON.parse(line);
+        if (typeof r?.winner !== 'boolean' || typeof r.timestamp !== 'string') continue;
+        matches.push({
+          timestamp: r.timestamp,
+          winner: r.winner,
+          map: typeof r.map === 'string' ? r.map : '',
+          matchup: r.myTeam && r.enemyTeam ? `${r.myTeam} vs ${r.enemyTeam}` : '',
+        });
+        if (matches.length === 5) break;
+      } catch {
+        // A truncated first line or an in-progress write is not a result.
+      }
+    }
+    recentCache = { key, matches };
+    return matches;
+  } catch {
+    return null;
+  }
 }
 
 function scAiLocalApiPlugin(): Plugin {
@@ -186,7 +229,9 @@ function scAiLocalApiPlugin(): Plugin {
                 errorsTail = [];
               }
             }
-            return sendJson(res, 200, { available: Boolean(state), state, errorsTail });
+            return sendJson(res, 200, {
+              available: Boolean(state), state, errorsTail, clientDir, recentMatches: recentMatches(writeDir),
+            });
           }
 
           return sendJson(res, 404, { error: 'Unknown API endpoint' });

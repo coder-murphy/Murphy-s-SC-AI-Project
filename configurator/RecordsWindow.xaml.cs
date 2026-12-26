@@ -185,7 +185,7 @@ public partial class RecordsWindow : Window
             else
             {
                 RenderEmpty();
-                StatusLabel.Text = "尚无对局记录（完成一局后将自动写入 match-history.jsonl）";
+                StatusLabel.Text = "完成一局有对手的对战后，AI 会自动记录胜负。";
             }
         }
         catch (Exception ex)
@@ -198,7 +198,7 @@ public partial class RecordsWindow : Window
     {
         ProfileTitleText.Text = "尚无对局记录";
         OverallSummaryText.Text = "0胜 0负 · 胜率 --";
-        OverallDetailText.Text = "完成一局对战后将自动记录到 match-history.jsonl";
+        OverallDetailText.Text = "按 AI 视角统计，旧版对局不会补录";
         SoloSummaryText.Text = "0胜 0负 · --";
         TeamSummaryText.Text = "0胜 0负 · --";
         SkirmishSummaryText.Text = "0胜 0负 · --";

@@ -31,60 +31,10 @@ public partial class HudWindow : Window
     private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromSeconds(1) };
     private string _clientDir;
 
-    private static readonly Dictionary<string, string> UnitLabels = new()
-    {
-        ["Terran_SCV"] = "SCV",
-        ["Terran_Marine"] = "枪兵",
-        ["Terran_Firebat"] = "火蝠",
-        ["Terran_Medic"] = "护士",
-        ["Terran_Ghost"] = "幽灵",
-        ["Terran_Vulture"] = "秃鹫",
-        ["Terran_Siege_Tank_Tank_Mode"] = "坦克",
-        ["Terran_Siege_Tank_Siege_Mode"] = "架坦",
-        ["Terran_Goliath"] = "机器人",
-        ["Terran_Wraith"] = "隐飞",
-        ["Terran_Dropship"] = "运输",
-        ["Terran_Science_Vessel"] = "科学球",
-        ["Terran_Valkyrie"] = "女武神",
-        ["Terran_Battlecruiser"] = "大舰",
-        ["Terran_Command_Center"] = "基地",
-        ["Terran_Comsat_Station"] = "雷达",
-        ["Terran_Supply_Depot"] = "补给",
-        ["Terran_Refinery"] = "气矿",
-        ["Terran_Barracks"] = "兵营",
-        ["Terran_Academy"] = "学院",
-        ["Terran_Engineering_Bay"] = "工程湾",
-        ["Terran_Factory"] = "重工",
-        ["Terran_Machine_Shop"] = "车间",
-        ["Terran_Armory"] = "军械库",
-        ["Terran_Starport"] = "星港",
-        ["Terran_Control_Tower"] = "控制塔",
-        ["Terran_Science_Facility"] = "科设",
-        ["Terran_Bunker"] = "地堡",
-        ["Terran_Missile_Turret"] = "防空",
-        ["Protoss_Probe"] = "探机",
-        ["Protoss_Zealot"] = "叉子",
-        ["Protoss_Dragoon"] = "龙骑",
-        ["Protoss_High_Templar"] = "电兵",
-        ["Protoss_Dark_Templar"] = "隐刀",
-        ["Protoss_Archon"] = "白球",
-        ["Protoss_Dark_Archon"] = "黑球",
-        ["Protoss_Carrier"] = "航母",
-        ["Protoss_Reaver"] = "金甲",
-        ["Protoss_Nexus"] = "主矿",
-        ["Protoss_Pylon"] = "水晶",
-        ["Protoss_Gateway"] = "BG",
-        ["Zerg_Drone"] = "工蜂",
-        ["Zerg_Zergling"] = "小狗",
-        ["Zerg_Hydralisk"] = "刺蛇",
-        ["Zerg_Lurker"] = "地刺",
-        ["Zerg_Mutalisk"] = "飞龙",
-        ["Zerg_Overlord"] = "领主",
-        ["Zerg_Hatchery"] = "一本",
-        ["Zerg_Lair"] = "二本",
-        ["Zerg_Hive"] = "三本",
-        ["Zerg_Spawning_Pool"] = "狗池",
-    };
+    private readonly HudQueue.Lane[] _lanes = HudQueue.CreateLanes();
+    public event RoutedEventHandler? RecordsRequested;
+
+    private void Records_Click(object sender, RoutedEventArgs e) => RecordsRequested?.Invoke(this, e);
 
     private static readonly HashSet<string> StarterNoiseTechs = new()
     {
@@ -95,6 +45,7 @@ public partial class HudWindow : Window
     public HudWindow(string clientDir)
     {
         InitializeComponent();
+        QueueLanes.ItemsSource = _lanes;
         _clientDir = clientDir;
         _timer.Tick += (_, _) => Refresh();
         Loaded += (_, _) =>
@@ -109,6 +60,11 @@ public partial class HudWindow : Window
 
     public void UpdateClientDir(string clientDir)
     {
+        if (clientDir != _clientDir)
+        {
+            foreach (var lane in _lanes) lane.Items.Clear();
+            QueueSummary.Text = "5 通道";
+        }
         _clientDir = clientDir;
         Refresh();
     }
@@ -240,7 +196,7 @@ public partial class HudWindow : Window
             string GS(string k) => r.TryGetProperty(k, out var v) ? (v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : v.ToString()) : "";
 
             var aiName = GS("aiName");
-            AiTitleText.Text = string.IsNullOrWhiteSpace(aiName) ? "GEMINI POLARIS · HUD" : aiName.ToUpperInvariant();
+            AiTitleText.Text = string.IsNullOrWhiteSpace(aiName) ? "SC AI · HUD" : aiName.ToUpperInvariant();
 
             int secs = GI("seconds");
             GameTimeText.Text = $"{secs / 60:00}:{secs % 60:00}";
@@ -314,15 +270,7 @@ public partial class HudWindow : Window
                 ? $"APM {apmVal}/{apmCap} · BW {bwApm} · 限 {apmDropped}"
                 : $"APM {apmVal}/∞ · BW {bwApm}";
 
-            // Channels
-            if (r.TryGetProperty("channels", out var chObj) && chObj.ValueKind == JsonValueKind.Object)
-            {
-                UpdateChannelText(ChTrainText, chObj, "train");
-                UpdateChannelText(ChBuildText, chObj, "build");
-                UpdateChannelText(ChExpandText, chObj, "expand");
-                UpdateChannelText(ChResearchText, chObj, "research");
-                UpdateChannelText(ChWorkerText, chObj, "worker");
-            }
+            QueueSummary.Text = HudQueue.Update(_lanes, r);
 
             // Build metadata
             int unfinishedCount = r.TryGetProperty("unfinished", out var uf) && uf.ValueKind == JsonValueKind.Array ? uf.GetArrayLength() : 0;
@@ -338,7 +286,7 @@ public partial class HudWindow : Window
                 {
                     int cnt = prop.Value.GetInt32();
                     if (cnt <= 0) continue;
-                    string unitLabel = UnitLabels.TryGetValue(prop.Name, out var cn) ? cn : prop.Name.Replace("Terran_", "").Replace("Protoss_", "").Replace("Zerg_", "");
+                    string unitLabel = HudQueue.ShortName(prop.Name);
                     var chip = new Border
                     {
                         Background = new SolidColorBrush(Color.FromRgb(0x18, 0x24, 0x35)),
@@ -436,19 +384,4 @@ public partial class HudWindow : Window
         }
     }
 
-    private static void UpdateChannelText(TextBlock tb, JsonElement chObj, string name)
-    {
-        if (chObj.TryGetProperty(name, out var ch) && ch.ValueKind == JsonValueKind.Object)
-        {
-            string label = ch.TryGetProperty("label", out var l) ? l.GetString() ?? "" : "";
-            int retry = ch.TryGetProperty("retryInFrames", out var rf) && rf.TryGetInt32(out var rn) ? rn : 0;
-            tb.Text = retry > 0 ? $"{label} ({retry}f)" : label;
-            tb.Foreground = new SolidColorBrush(Color.FromRgb(0xE2, 0xE8, 0xF0));
-        }
-        else
-        {
-            tb.Text = "空闲";
-            tb.Foreground = new SolidColorBrush(Color.FromRgb(0x52, 0x65, 0x7E));
-        }
-    }
 }

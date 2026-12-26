@@ -1955,6 +1955,91 @@ std::string jsonEsc(const std::string& v)
   }
   return r;
 }
+
+// A demand disappears when its command is accepted. Sample actual production
+// separately so the HUD keeps showing each producer until the work finishes.
+void appendProductionQueue(std::string& s, const Runtime& rt)
+{
+  using namespace BWAPI::UnitTypes;
+  s += "  \"queue\": [";
+  bool first = true;
+  auto add = [&](int channel, const std::string& name, const char* status, int left, int total, int level = 0)
+  {
+    if (!first) s += ", ";
+    first = false;
+    s += std::string("{\"channel\":\"") + channelName(channel) + "\",\"name\":\"" + jsonEsc(name) +
+         "\",\"status\":\"" + status + "\",\"progress\":";
+    if (total > 0 && left > 0)
+      s += std::to_string(std::max(0.0, 1.0 - static_cast<double>(left) / total));
+    else
+      s += "null";
+    if (level > 0) s += ",\"level\":" + std::to_string(level);
+    s += "}";
+  };
+  auto channel = [](BWAPI::UnitType t)
+  {
+    if (t.isWorker()) return ChWorker;
+    if (!t.isBuilding()) return ChTrain;
+    // A Hatchery becoming a Lair/Hive is an in-place upgrade, not a new base.
+    return t.isResourceDepot() && t.whatBuilds().first.isWorker() ? ChExpand : ChBuild;
+  };
+
+  const auto self = BWAPI::Broodwar->self();
+  if (self)
+  {
+    for (auto u : self->getUnits())
+    {
+      if (!u || !u->exists()) continue;
+      const auto t = u->getType();
+      const bool egg = t == Zerg_Egg || t == Zerg_Lurker_Egg || t == Zerg_Cocoon;
+      if (egg || (t.isBuilding() && (!u->isCompleted() || u->isMorphing())))
+      {
+        auto target = u->getBuildType();
+        if (!target.isValid() || target == BWAPI::UnitTypes::Unknown || target == None) target = t;
+        const bool paused = t.getRace() == BWAPI::Races::Terran && !t.isAddon() && !u->isBeingConstructed();
+        add(channel(target), target.getName(), paused ? "paused" : "active",
+            u->getRemainingBuildTime(), target.buildTime());
+        continue;
+      }
+
+      // Only the producer owns a training queue. Skip incomplete trainees and
+      // construction workers, whose stale build slots can look like training.
+      if (!u->isCompleted() || (!t.isBuilding() && t != Protoss_Carrier && t != Protoss_Reaver)) continue;
+      const char* status = t.requiresPsi() && !u->isPowered() ? "paused" : "active";
+      if (u->isTraining())
+      {
+        bool head = true;
+        for (auto product : u->getTrainingQueue())
+        {
+          if (!product.isValid() || product == None || product == BWAPI::UnitTypes::Unknown || product.isBuilding()) continue;
+          add(channel(product), product.getName(), head ? status : "queued",
+              head ? u->getRemainingTrainTime() : 0, product.buildTime());
+          head = false;
+        }
+      }
+      if (u->isResearching())
+      {
+        const auto tech = u->getTech();
+        if (tech != BWAPI::TechTypes::None && tech != BWAPI::TechTypes::Unknown)
+          add(ChResearch, tech.getName(), status, u->getRemainingResearchTime(), tech.researchTime());
+      }
+      if (u->isUpgrading())
+      {
+        const auto upgrade = u->getUpgrade();
+        if (upgrade != BWAPI::UpgradeTypes::None && upgrade != BWAPI::UpgradeTypes::Unknown)
+        {
+          const int level = rt.bb().upgradeLevelOf(upgrade) + 1;
+          add(ChResearch, upgrade.getName(), status, u->getRemainingUpgradeTime(),
+              upgrade.upgradeTime(level), upgrade.maxRepeats() > 1 ? level : 0);
+        }
+      }
+    }
+  }
+  // sample() has already removed reservations whose exact footprint started.
+  for (const auto& pb : rt.pendingBuilds_)
+    add(channel(pb.type), pb.type.getName(), "travel", 0, 0);
+  s += "],\n";
+}
 }  // namespace
 
 // Writes a JSON snapshot of the read-only state for GUI / debugging (bwapi-data/write/state.json).
@@ -2143,6 +2228,8 @@ void Runtime::exportStateSnapshot()
          ", \"untilFrame\": " + std::to_string(blockedTiles_[i].untilFrame) + "}";
   }
   s += "],\n";
+
+  appendProductionQueue(s, *this);
 
   // executor channels: in-flight demand + frames until the next retry
   s += "  \"channels\": {";

@@ -2,7 +2,7 @@
   "$schema": "../contract/plan.schema.json",
   "meta": {
     "name": "coop_terran",
-    "title": "人族合作助手（3矿 8VF+3VS / 2:1:1 机械化 + 隐飞偷宿主）",
+    "title": "Gemini Polaris v1.0 · 北极星｜人族三矿 8VF+3VS，2:1:1 机械化 + 隐飞偷宿主",
     "description": "玩家 + AI 并肩：2BB -> 学院+1VF -> 2矿+地堡+2VF -> 速3矿 -> 3BB+3VF+1VS+防空 -> 4BB+5VF -> 3矿(10农民+) -> 8VF(3车间)+3VS(2控制塔) -> 4矿；先出 3 雷车再混坦克，雷车:坦克:歌利亚 = 2:1:1，枪兵:护士 = 3:1，对虫族火兵 <= 4；150+ 人口 7-9 科技球，对虫族 6 隐飞偷宿主",
     "version": 1,
     "race": "Terran",

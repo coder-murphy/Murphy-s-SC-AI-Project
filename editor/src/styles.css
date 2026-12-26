@@ -506,6 +506,33 @@ code {
   word-break: break-all;
 }
 
+.match-link, .match-summary {
+  margin-left: auto;
+  font-size: 11px;
+  text-decoration: none;
+}
+#recent-matches:target {
+  border-color: var(--amber);
+}
+.match-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 7px;
+  font-size: 11.5px;
+}
+.match-row span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.match-row time {
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+.match-win { color: var(--emerald); }
+.match-loss { color: var(--rose); }
+
 /* Main Canvas */
 .canvas-area {
   flex: 1;

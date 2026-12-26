@@ -19,7 +19,7 @@ import {
 import defaultPlanRaw from '@plans/coop_terran.json';
 import { BlockNodeCard } from './components/BlockNodeCard';
 import { JsonPane } from './components/JsonPane';
-import { ProfileSidebar } from './components/ProfileSidebar';
+import { ProfileSidebar, type TelemetryData } from './components/ProfileSidebar';
 import { createBlankPlan } from './model/catalog';
 import type { GenericNode, Plan, PlanListItem, Profile, WeightId } from './model/types';
 import { validatePlan } from './model/validator';
@@ -49,11 +49,7 @@ export function App() {
   const [localApiOnline, setLocalApiOnline] = useState(false);
   const [planList, setPlanList] = useState<PlanListItem[]>([]);
   const [clientDir, setClientDir] = useState('');
-  const [telemetry, setTelemetry] = useState<{
-    available: boolean;
-    state?: Record<string, unknown>;
-    errorsTail?: string[];
-  } | null>(null);
+  const [telemetry, setTelemetry] = useState<TelemetryData | null>(null);
 
   const [toast, setToast] = useState<ToastState | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);

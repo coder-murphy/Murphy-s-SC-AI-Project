@@ -1,9 +1,11 @@
-import { Sliders, FolderSync, Radio, Sparkles } from 'lucide-react';
+import { Sliders, FolderSync, Radio, Sparkles, Trophy } from 'lucide-react';
 import { catalog } from '../model/catalog';
-import type { Plan, Profile, WeightId } from '../model/types';
+import type { Plan, Profile, RecentMatch, WeightId } from '../model/types';
 
-interface TelemetryData {
+export interface TelemetryData {
   available: boolean;
+  clientDir?: string;
+  recentMatches?: RecentMatch[] | null;
   state?: {
     seconds?: number;
     minerals?: number;
@@ -43,6 +45,8 @@ export function ProfileSidebar({
   onChangeClientDir,
   onSaveClientDir,
 }: ProfileSidebarProps) {
+  const matches = telemetry?.clientDir === clientDir.trim() ? telemetry?.recentMatches : undefined;
+  const wins = matches?.filter((match) => match.winner).length ?? 0;
   const applyPreset = (presetKey: string) => {
     const preset = catalog.presets[presetKey];
     if (!preset) return;
@@ -53,7 +57,12 @@ export function ProfileSidebar({
     <aside className="sidebar">
       {/* Meta */}
       <section className="side-card">
-        <div className="side-card-title">方案信息 (Meta)</div>
+        <div className="side-card-title">
+          方案信息 (Meta)
+          <a className="preset-pill match-link" href="#recent-matches">
+            <Trophy size={12} /> 近期战绩
+          </a>
+        </div>
         <div className="meta-grid">
           <label className="field">
             <span>文件名 ID</span>
@@ -233,6 +242,32 @@ export function ProfileSidebar({
             )}
           </div>
         )}
+      </section>
+      <section id="recent-matches" className="side-card" aria-label="近期战绩">
+        <div className="side-card-title">
+          <Trophy size={14} /> 近期战绩 · AI 视角
+          {matches && matches.length > 0 && (
+            <span className="match-summary">近 {matches.length} 局　{wins} 胜 {matches.length - wins} 负</span>
+          )}
+        </div>
+        {!localApiOnline || !clientDir.trim() ? (
+          <div className="side-hint">使用本地编辑器并绑定游戏目录后可查看战绩。</div>
+        ) : matches === undefined ? (
+          <div className="side-hint">等待读取客户端战绩…</div>
+        ) : matches === null ? (
+          <div className="side-hint">暂时无法读取战绩，将自动重试。</div>
+        ) : matches.length === 0 ? (
+          <div className="side-hint">暂无记录。新版 AI 完成对局后会自动更新，旧版对局不会补录。</div>
+        ) : (
+          matches.map((match, i) => (
+            <div key={`${match.timestamp}-${i}`} className="match-row" title={`${match.timestamp}　${match.map}`}>
+              <strong className={match.winner ? 'match-win' : 'match-loss'}>{match.winner ? '胜' : '负'}</strong>
+              <span>{[match.matchup, match.map].filter(Boolean).join(' · ')}</span>
+              <time>{match.timestamp.slice(5, 16)}</time>
+            </div>
+          ))
+        )}
+        <div className="side-hint">完整统计见桌面配置器右上角「战绩胜负表」。</div>
       </section>
     </aside>
   );

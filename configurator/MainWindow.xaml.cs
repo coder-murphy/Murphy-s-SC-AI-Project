@@ -344,6 +344,7 @@ public partial class MainWindow : Window
         if (_hud == null || !_hud.IsLoaded)
         {
             _hud = new HudWindow(dir);
+            _hud.RecordsRequested += OpenRecords_Click;
             _hud.Closed += (_, _) => _hud = null;
             _hud.Show();
         }
@@ -367,6 +368,7 @@ public partial class MainWindow : Window
         else
         {
             _records.UpdateClientDir(dir);
+            if (_records.WindowState == WindowState.Minimized) _records.WindowState = WindowState.Normal;
             _records.Activate();
         }
         StatusText.Text = "已打开战绩胜负表（按 Id(种族) 统计 1v1 / 团体战 2v2 / 遭遇战）。";

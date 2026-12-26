@@ -30,14 +30,22 @@
             </Grid.RowDefinitions>
 
             <!-- Header -->
-            <StackPanel Grid.Row="0" Orientation="Horizontal" VerticalAlignment="Center">
+            <DockPanel Grid.Row="0" VerticalAlignment="Center">
+                <Button DockPanel.Dock="Right" Style="{StaticResource MaterialDesignOutlinedButton}"
+                        Foreground="#FFD180" BorderBrush="#826139" Click="OpenRecords_Click"
+                        ToolTip="按 AI 的玩家名和种族查看胜负、胜率和近期对局">
+                    <StackPanel Orientation="Horizontal">
+                        <materialDesign:PackIcon Kind="TrophyOutline" VerticalAlignment="Center" />
+                        <TextBlock Margin="8,0,0,0" Text="战绩胜负表" />
+                    </StackPanel>
+                </Button>
                 <materialDesign:PackIcon Kind="Robot" Width="36" Height="36" Foreground="#FFB300" VerticalAlignment="Center" />
                 <StackPanel Margin="12,0,0,0">
                     <TextBlock Text="SC AI CONFIGURATOR" FontSize="24" FontWeight="SemiBold" Foreground="White" />
                     <TextBlock Text="StarCraft: Brood War 1.16.1 · BWAPI 4.4.0 · Block-plan AI runtime"
                                Foreground="#9FB3C8" FontSize="12" />
                 </StackPanel>
-            </StackPanel>
+            </DockPanel>
 
             <!-- Cards -->
             <Grid Grid.Row="1" Margin="0,22,0,16">
@@ -133,13 +141,6 @@
                                 <StackPanel Orientation="Horizontal">
                                     <materialDesign:PackIcon Kind="Puzzle" VerticalAlignment="Center" />
                                     <TextBlock Margin="8,0,0,0" Text="可视化编辑器" />
-                                </StackPanel>
-                            </Button>
-                            <Button Margin="0,0,10,8" Style="{StaticResource MaterialDesignOutlinedButton}" Click="OpenRecords_Click"
-                                    ToolTip="查看各 AI ID 的 1v1 / 团体战 / 遭遇战 胜负统计表">
-                                <StackPanel Orientation="Horizontal">
-                                    <materialDesign:PackIcon Kind="TrophyOutline" VerticalAlignment="Center" />
-                                    <TextBlock Margin="8,0,0,0" Text="战绩胜负表" />
                                 </StackPanel>
                             </Button>
                         </WrapPanel>

@@ -121,3 +121,10 @@ export interface PlanListItem {
   title: string;
   race: string;
 }
+
+export interface RecentMatch {
+  timestamp: string;
+  winner: boolean;
+  map: string;
+  matchup: string;
+}

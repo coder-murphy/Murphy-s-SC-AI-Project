@@ -216,13 +216,29 @@
                         </Style>
                     </DataGrid.ColumnHeaderStyle>
                     <DataGrid.Columns>
-                        <DataGridTextColumn Header="时间" Binding="{Binding Timestamp}" Width="145" />
+                        <DataGridTextColumn Header="时间" Binding="{Binding Timestamp}" Width="172" />
                         <DataGridTextColumn Header="类型" Binding="{Binding CategoryLabel}" Width="88" />
                         <DataGridTextColumn Header="阵容" Binding="{Binding Lineup}" Width="92" />
-                        <DataGridTextColumn Header="结果" Binding="{Binding ResultLabel}" Width="58" />
+                        <DataGridTextColumn Header="结果" Binding="{Binding ResultLabel}" Width="58">
+                            <DataGridTextColumn.ElementStyle>
+                                <Style TargetType="TextBlock">
+                                    <Setter Property="FontWeight" Value="Bold" />
+                                    <Setter Property="VerticalAlignment" Value="Center" />
+                                    <Setter Property="HorizontalAlignment" Value="Center" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding ResultLabel}" Value="胜">
+                                            <Setter Property="Foreground" Value="#6EE7B7" />
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding ResultLabel}" Value="负">
+                                            <Setter Property="Foreground" Value="#FB7185" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </DataGridTextColumn.ElementStyle>
+                        </DataGridTextColumn>
                         <DataGridTextColumn Header="时长" Binding="{Binding DurationText}" Width="66" />
                         <DataGridTextColumn Header="地图" Binding="{Binding Map}" Width="160" />
-                        <DataGridTextColumn Header="对手" Binding="{Binding OpponentsText}" Width="*" />
+                        <DataGridTextColumn Header="对手" Binding="{Binding OpponentsText}" Width="*" MinWidth="120" />
                     </DataGrid.Columns>
                 </DataGrid>
             </Grid>
