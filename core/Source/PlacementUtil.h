@@ -120,16 +120,18 @@ struct BaseExitInfo
   bool valid = false;
   bool isRamp = false;
   bool isInvertedRamp = false;
+  bool leadsToBattlefield = false;
   int depotElev = 0;
+  int battlefieldDist = -1;
   double anchorX = 0.0;
   double anchorY = 0.0;
   int anchorDist = -1;
   BWAPI::TilePosition guardTile = BWAPI::TilePositions::None;
 };
 
-// Traces the genuine walkable exit path out of a base using exact 4-mini-tile edge BFS.
-// Excludes dead-end cliff walls by requiring frontier tiles to lie near the outer BFS ring,
-// and detects BOTH normal downward ramps and inverted upward ramps.
+// Traces the shortest genuine walkable exit path from a base toward the real battlefield
+// (explicit enemy base, closest ground-reachable enemy-candidate start location, or map center)
+// using full-map 4-mini-tile edge BFS. Never picks a dead-end peninsula or side cliff.
 inline BaseExitInfo analyzeBaseExit(const BWAPI::TilePosition& dp,
                                     const BWAPI::TilePosition& outGoal,
                                     std::vector<int>* outBfsDist = nullptr)
@@ -206,14 +208,13 @@ inline BaseExitInfo analyzeBaseExit(const BWAPI::TilePosition& dp,
 
   static const int kDx[4] = { 1, -1, 0, 0 };
   static const int kDy[4] = { 0, 0, 1, -1 };
-  const int kMaxSteps = 44;
 
   info.depotElev = BWAPI::Broodwar->getGroundHeight(dp.x + 1, dp.y + 1) / 2;
 
   std::vector<int> bfsDist(static_cast<size_t>(mw * mh), -1);
   std::vector<int> bfsParent(static_cast<size_t>(mw * mh), -1);
   std::vector<int> queue;
-  queue.reserve(2048);
+  queue.reserve(static_cast<size_t>(mw * mh / 3));
 
   for (int dy = -1; dy <= 3; ++dy)
   {
@@ -245,7 +246,6 @@ inline BaseExitInfo analyzeBaseExit(const BWAPI::TilePosition& dp,
       maxReachedDist = cd;
       farFallbackIdx = cur;
     }
-    if (cd >= kMaxSteps) continue;
     for (int d = 0; d < 4; ++d)
     {
       const int nx = cx + kDx[d];
@@ -266,28 +266,92 @@ inline BaseExitInfo analyzeBaseExit(const BWAPI::TilePosition& dp,
     return info;
   }
 
-  // Only select frontier tiles near the outer BFS ring so dead-end cliff corners are ignored.
-  const int minFrontierDist = std::min(maxReachedDist, std::max(22, maxReachedDist - 4));
-  int frontierIdx = -1;
-  double bestFrontierScore = 1e18;
-  for (size_t qi = 0; qi < queue.size(); ++qi)
+  auto findReachedNear = [&](const BWAPI::TilePosition& tgt, int radiusTiles) -> int
   {
-    const int cur = queue[qi];
-    const int cd = bfsDist[static_cast<size_t>(cur)];
-    if (cd < minFrontierDist) continue;
-    const double fg = tileDist(BWAPI::TilePosition(cur % mw, cur / mw), goal);
-    if (fg < bestFrontierScore)
+    if (!tgt.isValid()) return -1;
+    int bestIdx = -1;
+    int bestDist = 0x7fffffff;
+    for (int oy = -radiusTiles; oy <= radiusTiles; ++oy)
     {
-      bestFrontierScore = fg;
-      frontierIdx = cur;
+      for (int ox = -radiusTiles; ox <= radiusTiles; ++ox)
+      {
+        const int tx = tgt.x + ox;
+        const int ty = tgt.y + oy;
+        if (tx < 0 || ty < 0 || tx >= mw || ty >= mh) continue;
+        const int idx = ty * mw + tx;
+        const int d = bfsDist[static_cast<size_t>(idx)];
+        if (d >= 0 && d < bestDist)
+        {
+          bestDist = d;
+          bestIdx = idx;
+        }
+      }
     }
+    return bestIdx;
+  };
+
+  int frontierIdx = -1;
+  const BWAPI::TilePosition mapMid(mw / 2, mh / 2);
+
+  // Priority A: Explicit known enemy base when ground-reachable.
+  if (outGoal.isValid() && tileDist(outGoal, mapMid) > 4.0)
+  {
+    frontierIdx = findReachedNear(outGoal, 10);
+    if (frontierIdx >= 0) info.leadsToBattlefield = true;
   }
+
+  // Priority B: Closest ground-reachable enemy-candidate start location (excludes self & allies).
+  if (frontierIdx < 0)
+  {
+    BWAPI::Player self = BWAPI::Broodwar->self();
+    const BWAPI::TilePosition selfStart = self ? self->getStartLocation() : BWAPI::TilePositions::None;
+    std::vector<BWAPI::TilePosition> allyStarts;
+    if (self)
+    {
+      for (BWAPI::Player p : BWAPI::Broodwar->allies())
+      {
+        if (!p || p->isObserver() || p->isDefeated()) continue;
+        if (p->getStartLocation().isValid()) allyStarts.push_back(p->getStartLocation());
+      }
+    }
+
+    int bestEnemyDist = 0x7fffffff;
+    for (const BWAPI::TilePosition& sl : BWAPI::Broodwar->getStartLocations())
+    {
+      if (!sl.isValid()) continue;
+      if (selfStart.isValid() && tileDist(sl, selfStart) <= 14.0) continue;
+      bool isAllyStart = false;
+      for (size_t i = 0; i < allyStarts.size(); ++i)
+      {
+        if (tileDist(sl, allyStarts[i]) <= 14.0) { isAllyStart = true; break; }
+      }
+      if (isAllyStart) continue;
+      const int idx = findReachedNear(sl, 8);
+      if (idx >= 0 && bfsDist[static_cast<size_t>(idx)] < bestEnemyDist)
+      {
+        bestEnemyDist = bfsDist[static_cast<size_t>(idx)];
+        frontierIdx = idx;
+      }
+    }
+    if (frontierIdx >= 0) info.leadsToBattlefield = true;
+  }
+
+  // Priority C: Ground-reachable walkable map center.
+  if (frontierIdx < 0)
+  {
+    frontierIdx = findReachedNear(mapMid, 14);
+    if (frontierIdx >= 0) info.leadsToBattlefield = true;
+  }
+
+  // Priority D: Pure island spawn fallback.
   if (frontierIdx < 0) frontierIdx = farFallbackIdx;
   if (frontierIdx < 0)
   {
     if (outBfsDist) outBfsDist->swap(bfsDist);
     return info;
   }
+
+  info.battlefieldDist = bfsDist[static_cast<size_t>(frontierIdx)];
 
   std::vector<BWAPI::TilePosition> exitPath;
   for (int cur = frontierIdx; cur >= 0; cur = bfsParent[static_cast<size_t>(cur)])
@@ -326,7 +390,8 @@ inline BaseExitInfo analyzeBaseExit(const BWAPI::TilePosition& dp,
     return false;
   };
 
-  // Priority 1: Genuine walkable ramp mouth along exitPath (normal downward OR inverted upward).
+  // Priority 1: Genuine walkable ramp mouth strictly along exitPath (normal OR inverted).
+  // Never jump off exitPath onto an unrelated back-door peninsula ramp.
   BWAPI::TilePosition seedLip = BWAPI::TilePositions::None;
   int rampDir = 0;
   int anchorPathIdx = -1;
@@ -334,6 +399,8 @@ inline BaseExitInfo analyzeBaseExit(const BWAPI::TilePosition& dp,
   {
     const BWAPI::TilePosition& cur = exitPath[i];
     const BWAPI::TilePosition& nxt = exitPath[i + 1];
+    const int cd = bfsDist[static_cast<size_t>(cur.y * mw + cur.x)];
+    if (cd > 28) break;
     const int ce = BWAPI::Broodwar->getGroundHeight(cur.x, cur.y) / 2;
     const int ne = BWAPI::Broodwar->getGroundHeight(nxt.x, nxt.y) / 2;
     if (ce == info.depotElev && ne != info.depotElev)
@@ -342,29 +409,6 @@ inline BaseExitInfo analyzeBaseExit(const BWAPI::TilePosition& dp,
       rampDir = (ne < info.depotElev) ? -1 : 1;
       anchorPathIdx = static_cast<int>(i);
       break;
-    }
-  }
-
-  // Fallback inside Priority 1: any BFS-reachable real ramp lip near base toward goal.
-  if (!seedLip.isValid())
-  {
-    double bestLipScore = 1e18;
-    for (size_t qi = 0; qi < queue.size(); ++qi)
-    {
-      const int cur = queue[qi];
-      const int cd = bfsDist[static_cast<size_t>(cur)];
-      if (cd < 4 || cd > 28) continue;
-      const int tx = cur % mw;
-      const int ty = cur / mw;
-      const int dir = rampLipDir(tx, ty);
-      if (dir == 0) continue;
-      const double sc = static_cast<double>(cd) + tileDist(BWAPI::TilePosition(tx, ty), goal) * 0.5;
-      if (sc < bestLipScore)
-      {
-        bestLipScore = sc;
-        seedLip = BWAPI::TilePosition(tx, ty);
-        rampDir = dir;
-      }
     }
   }
 

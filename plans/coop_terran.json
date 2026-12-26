@@ -10,10 +10,10 @@
   },
   "profile": {
     "economy": 70,
-    "expansion": 35,
+    "expansion": 60,
     "tech": 50,
     "army": 55,
-    "aggression": 45,
+    "aggression": 65,
     "defense": 55,
     "support": 85
   },
@@ -36,7 +36,7 @@
       },
       {
         "type": "if",
-        "cond": { "type": "baseUnderAttack", "who": "ally", "withinSeconds": 6 },
+        "cond": { "type": "baseUnderAttack", "who": "ally", "withinSeconds": 10 },
         "then": [
           { "type": "setMode", "mode": "assist" },
           { "type": "order", "kind": "defend", "target": "allyBase" }
@@ -63,15 +63,15 @@
         "cond": {
           "type": "all",
           "conds": [
-            { "type": "gameSecondsAtLeast", "value": 300 },
+            { "type": "gameSecondsAtLeast", "value": 240 },
             {
               "type": "any",
               "conds": [
                 { "type": "operationalBasesAtLeast", "count": 2, "minWorkers": 10 },
-                { "type": "gameSecondsAtLeast", "value": 480 }
+                { "type": "gameSecondsAtLeast", "value": 360 }
               ]
             },
-            { "type": "armySupplyAtLeast", "value": { "weight": "aggression", "min": 24, "max": 42 } }
+            { "type": "armySupplyAtLeast", "value": { "weight": "aggression", "min": 18, "max": 32 } }
           ]
         },
         "then": [
@@ -80,7 +80,7 @@
             "type": "order",
             "kind": "attack",
             "target": "enemyBase",
-            "minArmySupply": { "weight": "aggression", "min": 24, "max": 42 }
+            "minArmySupply": { "weight": "aggression", "min": 18, "max": 32 }
           }
         ]
       },
@@ -448,7 +448,7 @@
                 "when": {
                   "type": "all",
                   "conds": [
-                    { "type": "operationalBasesAtLeast", "count": 3, "minWorkers": 10 },
+                    { "type": "operationalBasesAtLeast", "count": 3, "minWorkers": 8 },
                     { "type": "gasAtLeast", "value": 100 }
                   ]
                 }
@@ -460,7 +460,7 @@
                 "when": {
                   "type": "all",
                   "conds": [
-                    { "type": "operationalBasesAtLeast", "count": 3, "minWorkers": 10 },
+                    { "type": "operationalBasesAtLeast", "count": 3, "minWorkers": 8 },
                     { "type": "ownCountAtLeast", "unit": "Terran_Armory", "value": 1, "includePending": false },
                     { "type": "gasAtLeast", "value": 50 }
                   ]
@@ -473,7 +473,7 @@
                 "when": {
                   "type": "all",
                   "conds": [
-                    { "type": "operationalBasesAtLeast", "count": 3, "minWorkers": 10 },
+                    { "type": "operationalBasesAtLeast", "count": 3, "minWorkers": 8 },
                     { "type": "ownCountAtLeast", "unit": "Terran_Factory", "value": 1, "includePending": false }
                   ]
                 }
@@ -649,7 +649,7 @@
                 "when": {
                   "type": "all",
                   "conds": [
-                    { "type": "operationalBasesAtLeast", "count": 3, "minWorkers": 10 },
+                    { "type": "operationalBasesAtLeast", "count": 3, "minWorkers": 8 },
                     { "type": "gasAtLeast", "value": 100 }
                   ]
                 }
@@ -661,7 +661,7 @@
                 "when": {
                   "type": "all",
                   "conds": [
-                    { "type": "operationalBasesAtLeast", "count": 3, "minWorkers": 10 },
+                    { "type": "operationalBasesAtLeast", "count": 3, "minWorkers": 8 },
                     { "type": "ownCountAtLeast", "unit": "Terran_Armory", "value": 1, "includePending": false },
                     { "type": "gasAtLeast", "value": 50 }
                   ]
@@ -674,7 +674,7 @@
                 "when": {
                   "type": "all",
                   "conds": [
-                    { "type": "operationalBasesAtLeast", "count": 3, "minWorkers": 10 },
+                    { "type": "operationalBasesAtLeast", "count": 3, "minWorkers": 8 },
                     { "type": "ownCountAtLeast", "unit": "Terran_Factory", "value": 1, "includePending": false }
                   ]
                 }
@@ -1071,9 +1071,33 @@
                 "when": {
                   "type": "all",
                   "conds": [
-                    { "type": "operationalBasesAtLeast", "count": 3, "minWorkers": 10 },
+                    { "type": "operationalBasesAtLeast", "count": 3, "minWorkers": 8 },
                     { "type": "ownCountAtLeast", "unit": "Terran_Factory", "value": 5, "includePending": true },
                     { "type": "armySupplyAtLeast", "value": 34 }
+                  ]
+                }
+              },
+              {
+                "type": "expand",
+                "targetCount": 5,
+                "minMinerals": 600,
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    { "type": "ownCountAtLeast", "unit": "Terran_Command_Center", "value": 4, "includePending": false },
+                    { "type": "armySupplyAtLeast", "value": 36 }
+                  ]
+                }
+              },
+              {
+                "type": "expand",
+                "targetCount": 6,
+                "minMinerals": 700,
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    { "type": "ownCountAtLeast", "unit": "Terran_Command_Center", "value": 5, "includePending": false },
+                    { "type": "armySupplyAtLeast", "value": 44 }
                   ]
                 }
               },
@@ -1081,19 +1105,19 @@
                 "type": "buildBuilding",
                 "building": "Terran_Factory",
                 "count": 6,
-                "when": { "type": "operationalBasesAtLeast", "count": 3, "minWorkers": 10 }
+                "when": { "type": "operationalBasesAtLeast", "count": 3, "minWorkers": 8 }
               },
               {
                 "type": "buildBuilding",
                 "building": "Terran_Factory",
                 "count": 7,
-                "when": { "type": "operationalBasesAtLeast", "count": 3, "minWorkers": 10 }
+                "when": { "type": "operationalBasesAtLeast", "count": 3, "minWorkers": 8 }
               },
               {
                 "type": "buildBuilding",
                 "building": "Terran_Factory",
                 "count": 8,
-                "when": { "type": "operationalBasesAtLeast", "count": 3, "minWorkers": 10 }
+                "when": { "type": "operationalBasesAtLeast", "count": 3, "minWorkers": 8 }
               },
               {
                 "type": "buildBuilding",
@@ -1102,7 +1126,7 @@
                 "when": {
                   "type": "all",
                   "conds": [
-                    { "type": "operationalBasesAtLeast", "count": 3, "minWorkers": 10 },
+                    { "type": "operationalBasesAtLeast", "count": 3, "minWorkers": 8 },
                     { "type": "ownCountAtLeast", "unit": "Terran_Factory", "value": 7, "includePending": true }
                   ]
                 }
@@ -1111,13 +1135,13 @@
                 "type": "buildBuilding",
                 "building": "Terran_Starport",
                 "count": 2,
-                "when": { "type": "operationalBasesAtLeast", "count": 3, "minWorkers": 10 }
+                "when": { "type": "operationalBasesAtLeast", "count": 3, "minWorkers": 8 }
               },
               {
                 "type": "buildBuilding",
                 "building": "Terran_Starport",
                 "count": 3,
-                "when": { "type": "operationalBasesAtLeast", "count": 3, "minWorkers": 10 }
+                "when": { "type": "operationalBasesAtLeast", "count": 3, "minWorkers": 8 }
               },
               {
                 "type": "buildBuilding",
@@ -1126,7 +1150,7 @@
                 "when": {
                   "type": "all",
                   "conds": [
-                    { "type": "operationalBasesAtLeast", "count": 3, "minWorkers": 10 },
+                    { "type": "operationalBasesAtLeast", "count": 3, "minWorkers": 8 },
                     { "type": "ownCountAtLeast", "unit": "Terran_Starport", "value": 2, "includePending": true }
                   ]
                 }
@@ -1323,7 +1347,7 @@
                 "when": {
                   "type": "all",
                   "conds": [
-                    { "type": "operationalBasesAtLeast", "count": 3, "minWorkers": 10 },
+                    { "type": "operationalBasesAtLeast", "count": 3, "minWorkers": 8 },
                     { "type": "gasAtLeast", "value": 100 }
                   ]
                 }
@@ -1335,7 +1359,7 @@
                 "when": {
                   "type": "all",
                   "conds": [
-                    { "type": "operationalBasesAtLeast", "count": 3, "minWorkers": 10 },
+                    { "type": "operationalBasesAtLeast", "count": 3, "minWorkers": 8 },
                     { "type": "ownCountAtLeast", "unit": "Terran_Armory", "value": 1, "includePending": false },
                     { "type": "gasAtLeast", "value": 50 }
                   ]
@@ -1348,7 +1372,7 @@
                 "when": {
                   "type": "all",
                   "conds": [
-                    { "type": "operationalBasesAtLeast", "count": 3, "minWorkers": 10 },
+                    { "type": "operationalBasesAtLeast", "count": 3, "minWorkers": 8 },
                     { "type": "ownCountAtLeast", "unit": "Terran_Factory", "value": 1, "includePending": false }
                   ]
                 }

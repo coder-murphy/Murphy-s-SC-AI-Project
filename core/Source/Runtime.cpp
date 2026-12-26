@@ -22,6 +22,8 @@ const char* kLogPath = "bwapi-data/write/scai.log";
 const char* kErrPath = "bwapi-data/write/plan-errors.log";
 const char* kMatchHistoryPath = "bwapi-data/write/match-history.jsonl";
 const char* kMatchRecordsPath = "bwapi-data/write/match-records.json";
+const char* kLastMatchReportPath = "bwapi-data/write/last-match-report.json";
+const char* kReportsDir = "bwapi-data/write/reports";
 const char* kPlanDir = "bwapi-data/AI/plans/";
 const char* kRuntimeConfigPath = "bwapi-data/AI/runtime-config.json";
 const double kPlayerOrderTtl = 60.0;
@@ -307,6 +309,8 @@ PlayerState::PlayerState()
     lastDamagedAny(-1e9),
     lastDamagedSelfPos(BWAPI::Positions::None),
     lastDamagedSelfPosValid(false),
+    lastDamagedAllyPos(BWAPI::Positions::None),
+    lastDamagedAllyPosValid(false),
     allyExists(false),
     selfBase(BWAPI::TilePositions::None),
     allyBase(BWAPI::TilePositions::None),
@@ -477,6 +481,8 @@ Runtime::Runtime()
   attackSearching_ = false;
   defendAnchor_ = BWAPI::Positions::None;
   defendAnchorUntilFrame_ = 0;
+  allyRescuePos_ = BWAPI::Positions::None;
+  allyRescueUntilFrame_ = 0;
   strikeSquadIds_.clear();
   mapControlVultureIds_.clear();
   strikePhase_ = StrikePhase::Idle;
@@ -499,6 +505,22 @@ Runtime::Runtime()
   militiaWorkerIds_.clear();
   scoutCountDispatched_ = 0;
   confirmedEnemyBase_ = BWAPI::TilePositions::None;
+  nextBattleId_ = 1;
+  lastTimelineSec_ = 0;
+  lastReportExportFrame_ = -100000;
+  cumSelfLostM_ = 0;
+  cumSelfLostG_ = 0;
+  cumSelfWorkersLost_ = 0;
+  cumSelfBasesLost_ = 0;
+  cumSelfLostSup_ = 0.0;
+  cumAllyLostM_ = 0;
+  cumAllyLostG_ = 0;
+  cumAllyLostSup_ = 0.0;
+  cumEnemyLostM_ = 0;
+  cumEnemyLostG_ = 0;
+  cumEnemyWorkersLost_ = 0;
+  cumEnemyBasesLost_ = 0;
+  cumEnemyLostSup_ = 0.0;
   enemyBaseConfirmed_ = false;
   snapshotCounter_ = 0;
   groundDistW_ = 0;
@@ -546,7 +568,7 @@ void Runtime::invalidateExpansionSites(int frame)
   expandCacheFrame_ = frame;
 }
 
-void Runtime::blockBuildAttempt(const std::string& label, const BWAPI::TilePosition& tile, int frame)
+void Runtime::blockBuildAttempt(const std::string& label, const BWAPI::TilePosition& tile, int frame, int cooldownFrames)
 {
   // prune expired entries
   for (size_t i = 0; i < blockedTiles_.size(); )
@@ -569,7 +591,7 @@ void Runtime::blockBuildAttempt(const std::string& label, const BWAPI::TilePosit
       blockedTiles_.push_back(bt);
     }
   }
-  if (!label.empty()) buildLabelCooldown_[label] = frame + 60;  // 2.5 seconds
+  if (!label.empty()) buildLabelCooldown_[label] = frame + (cooldownFrames > 0 ? cooldownFrames : 60);  // default 2.5s
 }
 
 bool Runtime::isTileBlocked(const BWAPI::TilePosition& tile) const
@@ -619,6 +641,8 @@ void Runtime::resetRuntime()
   attackVisited_.clear();
   defendAnchor_ = BWAPI::Positions::None;
   defendAnchorUntilFrame_ = 0;
+  allyRescuePos_ = BWAPI::Positions::None;
+  allyRescueUntilFrame_ = 0;
   strikeSquadIds_.clear();
   mapControlVultureIds_.clear();
   strikePhase_ = StrikePhase::Idle;
@@ -647,11 +671,45 @@ void Runtime::resetRuntime()
   matchSelfRaceShort_.clear();
   matchMapName_.clear();
   matchParticipants_.clear();
+  battles_.clear();
+  timeline_.clear();
+  nextBattleId_ = 1;
+  lastTimelineSec_ = 0;
+  lastReportExportFrame_ = -100000;
+  cumSelfLostM_ = 0;
+  cumSelfLostG_ = 0;
+  cumSelfWorkersLost_ = 0;
+  cumSelfBasesLost_ = 0;
+  cumSelfLostSup_ = 0.0;
+  cumAllyLostM_ = 0;
+  cumAllyLostG_ = 0;
+  cumAllyLostSup_ = 0.0;
+  cumEnemyLostM_ = 0;
+  cumEnemyLostG_ = 0;
+  cumEnemyWorkersLost_ = 0;
+  cumEnemyBasesLost_ = 0;
+  cumEnemyLostSup_ = 0.0;
   matchRecorded_ = false;
   openingScouts_.clear();
   militiaWorkerIds_.clear();
   scoutCountDispatched_ = 0;
   confirmedEnemyBase_ = BWAPI::TilePositions::None;
+  nextBattleId_ = 1;
+  lastTimelineSec_ = 0;
+  lastReportExportFrame_ = -100000;
+  cumSelfLostM_ = 0;
+  cumSelfLostG_ = 0;
+  cumSelfWorkersLost_ = 0;
+  cumSelfBasesLost_ = 0;
+  cumSelfLostSup_ = 0.0;
+  cumAllyLostM_ = 0;
+  cumAllyLostG_ = 0;
+  cumAllyLostSup_ = 0.0;
+  cumEnemyLostM_ = 0;
+  cumEnemyLostG_ = 0;
+  cumEnemyWorkersLost_ = 0;
+  cumEnemyBasesLost_ = 0;
+  cumEnemyLostSup_ = 0.0;
   enemyBaseConfirmed_ = false;
   pendingBuilds_.clear();
   blockedTiles_.clear();
@@ -772,12 +830,19 @@ void Runtime::onFrame()
 
 void Runtime::onEnd(bool isWinner)
 {
+  for (size_t i = 0; i < battles_.size(); ++i)
+    battles_[i].finalized = true;
+  updateBattleTelemetry();
+  const int endSec = static_cast<int>(bb_.seconds);
+  if (timeline_.empty() || timeline_.back().sec != endSec)
+    recordTimelinePoint(endSec);
   logLine(std::string("game end, winner=") + (isWinner ? "yes" : "no"));
   if (!BWAPI::Broodwar->isReplay() && !matchRecorded_)
     recordMatchResult(isWinner);
-  // Flush the final snapshot + black box on game end (post-mortem after a crash or disconnect).
+  // Flush the final snapshot + black box + match report on game end.
   exportStateSnapshot();
   exportBlackBox();
+  exportMatchReport(true, isWinner);
 }
 
 void Runtime::onPlayerLeft(BWAPI::Player player)
@@ -1067,15 +1132,16 @@ void Runtime::sample()
     const BWAPI::Unitset& staticGeysers = BWAPI::Broodwar->getStaticGeysers();
     for (auto& g : staticGeysers)
     {
-      if (!g || !g->exists()) continue;
-      const BWAPI::TilePosition gt = g->getTilePosition();
+      if (!g) continue;
+      const BWAPI::TilePosition gt = (g->exists() && g->getTilePosition().isValid())
+        ? g->getTilePosition() : g->getInitialTilePosition();
       if (!gt.isValid()) continue;
       bool nearDepot = false;
       for (size_t i = 0; i < completedDepots.size(); ++i)
       {
         const int dl = BWAPI::Broodwar->getGroundHeight(completedDepots[i].x + 1, completedDepots[i].y + 1) / 2;
         const int gl = BWAPI::Broodwar->getGroundHeight(gt.x, gt.y) / 2;
-        if (tileDist(gt, completedDepots[i]) <= 12.0 && gl == dl) { nearDepot = true; break; }
+        if (tileDist(gt, completedDepots[i]) <= 14.0 && gl == dl) { nearDepot = true; break; }
       }
       if (!nearDepot) continue;
       bool dup = false;
@@ -1093,7 +1159,7 @@ void Runtime::sample()
       {
         const int dl = BWAPI::Broodwar->getGroundHeight(completedDepots[i].x + 1, completedDepots[i].y + 1) / 2;
         const int gl = BWAPI::Broodwar->getGroundHeight(gt.x, gt.y) / 2;
-        if (tileDist(gt, completedDepots[i]) <= 12.0 && gl == dl) { nearDepot = true; break; }
+        if (tileDist(gt, completedDepots[i]) <= 14.0 && gl == dl) { nearDepot = true; break; }
       }
       if (!nearDepot) continue;
       bool dup = false;
@@ -1103,21 +1169,33 @@ void Runtime::sample()
     }
 
     int inProgressDepots = 0;
+    int ownedRefineries = 0;
     for (auto& u : self->getUnits())
     {
-      if (u && u->exists() && u->getType().isResourceDepot() && !u->isCompleted())
-        ++inProgressDepots;
+      if (!u || !u->exists()) continue;
+      if (u->getType().isResourceDepot() && !u->isCompleted()) ++inProgressDepots;
+      if (u->getType().isRefinery()) ++ownedRefineries;
     }
+    int pendingRefineries = 0;
     for (size_t i = 0; i < pendingBuilds_.size(); ++i)
     {
-      if (pendingBuilds_[i].type.isValid() && pendingBuilds_[i].type.isResourceDepot())
-        ++inProgressDepots;
+      if (!pendingBuilds_[i].type.isValid()) continue;
+      if (pendingBuilds_[i].type.isResourceDepot()) ++inProgressDepots;
+      if (pendingBuilds_[i].type.isRefinery()) ++pendingRefineries;
     }
 
     b.localMineralPatches = localMin;
     b.localGeysers = static_cast<int>(countedGeysers.size());
-    int opt = b.localMineralPatches * 2 + b.localGeysers * 3 + inProgressDepots * 10;
-    if (opt > 66) opt = 66;
+    // Cap mineral-mining workers at 26 (13 mineral patches * 2) so workers do not eat into
+    // army supply; gas slots scale only with built/pending refineries (capped at 8).
+    const int mineralWorkerCap = 26;
+    const int rawMineralWant = b.localMineralPatches * 2 + inProgressDepots * 10;
+    const int mineralWant = (std::min)(rawMineralWant, mineralWorkerCap);
+    const int activeRefSlots = (std::min)(ownedRefineries + pendingRefineries,
+                                          (std::min)(b.localGeysers, 8));
+    const int gasWant = activeRefSlots * 3;
+    int opt = mineralWant + gasWant;
+    if (opt > 50) opt = 50;
     b.optimalWorkers = opt;
   }
 
@@ -1181,6 +1259,7 @@ void Runtime::sample()
   b.allyExists = false;
   b.allyPosValid = false;
   b.allyBase = BWAPI::TilePositions::None;
+  b.allyDepotPos.clear();
   for (BWAPI::Player p : BWAPI::Broodwar->allies())
   {
     if (!p || p->isObserver() || p->isDefeated()) continue;
@@ -1189,17 +1268,19 @@ void Runtime::sample()
 
     double asx = 0.0, asy = 0.0;
     int an = 0;
+    std::vector<BWAPI::Unit> damagedAllyBldgs;
     for (auto& u : p->getUnits())
     {
       if (!u || !u->exists()) continue;
       const BWAPI::UnitType t = u->getType();
+      if (t.isResourceDepot()) b.allyDepotPos.push_back(u->getPosition());
       const int id = u->getID();
       const int hp = u->getHitPoints() + u->getShields();
       const std::map<int, int>::iterator it = lastHp_.find(id);
       if (it != lastHp_.end() && hp < it->second)
       {
         b.lastDamagedAny = b.seconds;
-        if (t.isBuilding()) b.lastDamagedAlly = b.seconds;
+        if (t.isBuilding()) damagedAllyBldgs.push_back(u);
       }
       hpNow[id] = hp;
       if (isCombatType(t) && u->isCompleted())
@@ -1208,6 +1289,46 @@ void Runtime::sample()
         asx += static_cast<double>(pos.x);
         asy += static_cast<double>(pos.y);
         ++an;
+      }
+    }
+    for (size_t i = 0; i < damagedAllyBldgs.size(); ++i)
+    {
+      BWAPI::Unit au = damagedAllyBldgs[i];
+      const BWAPI::Position dp = au->getPosition();
+      if (!dp.isValid()) continue;
+      bool nearAllyBase = false;
+      if (!b.allyDepotPos.empty())
+      {
+        for (size_t k = 0; k < b.allyDepotPos.size(); ++k)
+        {
+          if (dp.getDistance(b.allyDepotPos[k]) <= 22.0 * 32.0) { nearAllyBase = true; break; }
+        }
+      }
+      else if (b.allyBase.isValid())
+      {
+        const BWAPI::Position allyPos(b.allyBase.x * 32 + 64, b.allyBase.y * 32 + 48);
+        if (dp.getDistance(allyPos) <= 22.0 * 32.0) nearAllyBase = true;
+      }
+      if (!nearAllyBase) continue;
+      bool realEnemyAttack = au->isUnderAttack();
+      if (!realEnemyAttack)
+      {
+        const BWAPI::Unitset nearby = BWAPI::Broodwar->getUnitsInRadius(dp, 16 * 32);
+        for (auto& eu : nearby)
+        {
+          if (eu && eu->exists() && self->isEnemy(eu->getPlayer()))
+          {
+            realEnemyAttack = true;
+            break;
+          }
+        }
+      }
+      if (realEnemyAttack)
+      {
+        b.lastDamagedAlly = b.seconds;
+        b.lastDamagedAllyPos = dp;
+        b.lastDamagedAllyPosValid = true;
+        break;
       }
     }
     if (an > 0)
@@ -1482,13 +1603,22 @@ void Runtime::sample()
       {
         for (size_t k = 0; k < b.ownDepotPos.size(); ++k)
         {
-          if (ep.getDistance(b.ownDepotPos[k]) <= warningRadius) { enemyNearSelfBase = true; break; }
+          const BWAPI::Position& dp = b.ownDepotPos[k];
+          if (ep.getDistance(dp) <= warningRadius)
+          {
+            if (!eu->isFlying() && ep.getDistance(dp) > 10.0 * 32.0 && !groundRoute_.direct(dp, ep))
+              continue;
+            enemyNearSelfBase = true;
+            break;
+          }
         }
       }
       else if (b.selfBase.isValid())
       {
         const BWAPI::Position selfPos(b.selfBase.x * 32 + 64, b.selfBase.y * 32 + 48);
-        if (ep.getDistance(selfPos) <= warningRadius) enemyNearSelfBase = true;
+        if (ep.getDistance(selfPos) <= warningRadius &&
+            (eu->isFlying() || ep.getDistance(selfPos) <= 10.0 * 32.0 || groundRoute_.direct(selfPos, ep)))
+          enemyNearSelfBase = true;
       }
       if (enemyNearSelfBase)
       {
@@ -2328,6 +2458,632 @@ void Runtime::exportBlackBox()
   MoveFileExA(tmpPath, "bwapi-data/write/blackbox.json", MOVEFILE_REPLACE_EXISTING);
 }
 
+namespace
+{
+std::string fileTimestamp()
+{
+  SYSTEMTIME st;
+  GetLocalTime(&st);
+  char buf[32];
+  std::snprintf(buf, sizeof(buf), "%04u%02u%02u_%02u%02u%02u",
+                st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+  return std::string(buf);
+}
+
+std::string fmtClock(int sec)
+{
+  if (sec < 0) sec = 0;
+  char buf[24];
+  std::snprintf(buf, sizeof(buf), "%02d:%02d", sec / 60, sec % 60);
+  return std::string(buf);
+}
+
+std::string fmtFixed1(double v)
+{
+  char buf[32];
+  std::snprintf(buf, sizeof(buf), "%.1f", v);
+  return std::string(buf);
+}
+
+std::string fmtFixed2(double v)
+{
+  char buf[32];
+  std::snprintf(buf, sizeof(buf), "%.2f", v);
+  return std::string(buf);
+}
+
+std::string sanitizeFileToken(const std::string& s)
+{
+  std::string out;
+  out.reserve(s.size());
+  for (size_t i = 0; i < s.size(); ++i)
+  {
+    const unsigned char c = static_cast<unsigned char>(s[i]);
+    if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-')
+      out.push_back(static_cast<char>(c));
+    else if (c == ' ' || c == '.')
+      out.push_back('_');
+  }
+  if (out.empty()) out = "ai";
+  return out;
+}
+
+const char* strikePhaseStr(StrikePhase p)
+{
+  switch (p)
+  {
+    case StrikePhase::Rally:   return "rally";
+    case StrikePhase::Advance: return "advance";
+    case StrikePhase::Assault: return "assault";
+    case StrikePhase::Retreat: return "retreat";
+    default:                   return "idle";
+  }
+}
+
+std::string classifyBattleZone(const PlayerState& b, const BWAPI::Position& pos)
+{
+  if (!pos.isValid()) return "unknown";
+  for (size_t i = 0; i < b.ownDepotPos.size(); ++i)
+  {
+    if (pos.getDistance(b.ownDepotPos[i]) <= 22.0 * 32.0) return "self_base";
+  }
+  if (b.selfBase.isValid())
+  {
+    const BWAPI::Position selfPos(b.selfBase.x * 32 + 64, b.selfBase.y * 32 + 48);
+    if (pos.getDistance(selfPos) <= 22.0 * 32.0) return "self_base";
+  }
+  for (size_t i = 0; i < b.allyDepotPos.size(); ++i)
+  {
+    if (pos.getDistance(b.allyDepotPos[i]) <= 24.0 * 32.0) return "ally_base";
+  }
+  if (b.allyExists && b.allyBase.isValid())
+  {
+    const BWAPI::Position allyPos(b.allyBase.x * 32 + 64, b.allyBase.y * 32 + 48);
+    if (pos.getDistance(allyPos) <= 24.0 * 32.0) return "ally_base";
+  }
+  if (b.enemyBase.isValid())
+  {
+    const BWAPI::Position enemyPos(b.enemyBase.x * 32 + 64, b.enemyBase.y * 32 + 48);
+    if (pos.getDistance(enemyPos) <= 28.0 * 32.0) return "enemy_base";
+  }
+  return "midfield";
+}
+
+double computeTradeRatio(double enemyVal, double denomVal)
+{
+  if (denomVal > 0.0) return enemyVal / denomVal;
+  return (enemyVal > 0.0) ? 99.0 : 1.0;
+}
+
+bool isMajorBattle(const Runtime::BattleRecord& br)
+{
+  const double selfVal = static_cast<double>(br.selfLostM) + static_cast<double>(br.selfLostG) * 1.5;
+  const double allyVal = static_cast<double>(br.allyLostM) + static_cast<double>(br.allyLostG) * 1.5;
+  const double enemyVal = static_cast<double>(br.enemyLostM) + static_cast<double>(br.enemyLostG) * 1.5;
+  return (selfVal + enemyVal) >= 300.0 ||
+         (allyVal + enemyVal) >= 500.0 ||
+         br.selfBasesLost > 0 || br.enemyBasesLost > 0 ||
+         br.selfWorkersLost >= 3 || br.enemyWorkersLost >= 3;
+}
+}  // namespace
+
+void Runtime::onUnitDestroy(BWAPI::Unit unit)
+{
+  if (!unit || BWAPI::Broodwar->isReplay()) return;
+  BWAPI::Player self = BWAPI::Broodwar->self();
+  BWAPI::Player owner = unit->getPlayer();
+  if (!self || !owner || owner->isNeutral()) return;
+
+  const bool isSelf = (owner == self);
+  const bool isAlly = (!isSelf && owner->isAlly(self));
+  const bool isEnemy = (!isSelf && self->isEnemy(owner));
+  if (!isSelf && !isAlly && !isEnemy) return;
+
+  const BWAPI::UnitType ut = unit->getType();
+  const int m = ut.mineralPrice();
+  const int g = ut.gasPrice();
+  const double sup = static_cast<double>(ut.supplyRequired()) * 0.5;
+  if (m <= 0 && g <= 0 && sup <= 0.0) return;
+
+  if (isSelf)
+  {
+    cumSelfLostM_ += m;
+    cumSelfLostG_ += g;
+    cumSelfLostSup_ += sup;
+    if (ut.isWorker()) ++cumSelfWorkersLost_;
+    if (ut.isResourceDepot()) ++cumSelfBasesLost_;
+  }
+  else if (isAlly)
+  {
+    cumAllyLostM_ += m;
+    cumAllyLostG_ += g;
+    cumAllyLostSup_ += sup;
+  }
+  else
+  {
+    cumEnemyLostM_ += m;
+    cumEnemyLostG_ += g;
+    cumEnemyLostSup_ += sup;
+    if (ut.isWorker()) ++cumEnemyWorkersLost_;
+    if (ut.isResourceDepot()) ++cumEnemyBasesLost_;
+  }
+
+  const BWAPI::Position pos = unit->getPosition();
+  if (!pos.isValid()) return;
+
+  const int frame = BWAPI::Broodwar->getFrameCount();
+  const int sec = frame / 24;
+
+  int matchIdx = -1;
+  double bestDist = 24.0 * 32.0 + 1.0;
+  for (size_t i = 0; i < battles_.size(); ++i)
+  {
+    BattleRecord& br = battles_[i];
+    if (br.finalized || (frame - br.lastFrame) > 336 || br.events <= 0) continue;
+    const BWAPI::Position cent(static_cast<int>(br.sumX / br.events), static_cast<int>(br.sumY / br.events));
+    const double d = pos.getDistance(cent);
+    if (d <= 24.0 * 32.0 && d < bestDist)
+    {
+      bestDist = d;
+      matchIdx = static_cast<int>(i);
+    }
+  }
+
+  auto scanLocalForces = [&](const BWAPI::Position& center,
+                             double& outSelfSup, double& outAllySup, double& outEnemySup,
+                             std::map<std::string, int>* outSelfComp,
+                             std::map<std::string, int>* outEnemyComp)
+  {
+    outSelfSup = 0.0;
+    outAllySup = 0.0;
+    outEnemySup = 0.0;
+    if (!center.isValid()) return;
+    const BWAPI::Unitset nearby = BWAPI::Broodwar->getUnitsInRadius(center, 22 * 32);
+    for (auto& nu : nearby)
+    {
+      if (!nu || !nu->exists()) continue;
+      BWAPI::Player np = nu->getPlayer();
+      if (!np || np->isNeutral()) continue;
+      const BWAPI::UnitType nt = nu->getType();
+      double nsup = 0.0;
+      if (nt == BWAPI::UnitTypes::Terran_Bunker)
+      {
+        nsup = 2.0 * static_cast<double>(nu->getLoadedUnits().size());
+      }
+      else
+      {
+        if (nt.isWorker() || nt.isBuilding() || nt.isBeacon() || nt.isSpecialBuilding()) continue;
+        if (nt.supplyRequired() <= 0) continue;
+        nsup = static_cast<double>(nt.supplyRequired()) * 0.5;
+      }
+      if (nsup <= 0.0) continue;
+      if (np == self)
+      {
+        outSelfSup += nsup;
+        if (outSelfComp) (*outSelfComp)[nt.getName()] += 1;
+      }
+      else if (np->isAlly(self))
+      {
+        outAllySup += nsup;
+      }
+      else if (self->isEnemy(np))
+      {
+        outEnemySup += nsup;
+        if (outEnemyComp) (*outEnemyComp)[nt.getName()] += 1;
+      }
+    }
+  };
+
+  if (matchIdx < 0)
+  {
+    if (battles_.size() >= 96)
+    {
+      int pruneIdx = -1;
+      for (size_t i = 0; i < battles_.size(); ++i)
+      {
+        if (battles_[i].finalized && !isMajorBattle(battles_[i]))
+        {
+          pruneIdx = static_cast<int>(i);
+          break;
+        }
+      }
+      if (pruneIdx < 0) return;
+      battles_.erase(battles_.begin() + static_cast<std::ptrdiff_t>(pruneIdx));
+    }
+
+    BattleRecord br;
+    br.id = nextBattleId_++;
+    br.startFrame = frame;
+    br.lastFrame = frame;
+    br.startSec = sec;
+    br.endSec = sec;
+    br.zone = classifyBattleZone(bb_, pos);
+    br.mode = bb_.mode;
+    br.order = bb_.order.kind;
+    br.strikePhase = strikePhaseStr(strikePhase_);
+    if (bb_.armyCenterValid)
+      br.armyCenterTile = BWAPI::TilePosition(bb_.armyCenter.x / 32, bb_.armyCenter.y / 32);
+    if (homeGuardPos_.isValid())
+      br.homeGuardTile = BWAPI::TilePosition(homeGuardPos_.x / 32, homeGuardPos_.y / 32);
+    if (!strikeSquadIds_.empty())
+    {
+      double sx = 0.0, sy = 0.0;
+      int sc = 0;
+      for (std::set<int>::const_iterator it = strikeSquadIds_.begin(); it != strikeSquadIds_.end(); ++it)
+      {
+        BWAPI::Unit su = BWAPI::Broodwar->getUnit(*it);
+        if (su && su->exists())
+        {
+          sx += su->getPosition().x;
+          sy += su->getPosition().y;
+          ++sc;
+        }
+      }
+      if (sc > 0)
+        br.strikeCenterTile = BWAPI::TilePosition(static_cast<int>(sx / sc) / 32,
+                                                  static_cast<int>(sy / sc) / 32);
+    }
+    br.strikeSupply = lastStrikeSupply_;
+    br.reserveSupply = lastReserveSupply_;
+
+    scanLocalForces(pos, br.initLocalSelfSup, br.initLocalAllySup, br.initLocalEnemySup,
+                    &br.initSelfComp, &br.initEnemyComp);
+    br.peakLocalSelfSup = br.initLocalSelfSup;
+    br.peakLocalAllySup = br.initLocalAllySup;
+    br.peakLocalEnemySup = br.initLocalEnemySup;
+    br.lastPeakScanFrame = frame;
+
+    battles_.push_back(br);
+    matchIdx = static_cast<int>(battles_.size()) - 1;
+  }
+
+  BattleRecord& br = battles_[static_cast<size_t>(matchIdx)];
+  br.sumX += static_cast<double>(pos.x);
+  br.sumY += static_cast<double>(pos.y);
+  ++br.events;
+  br.lastFrame = frame;
+  br.endSec = sec;
+
+  const std::string uname = ut.getName();
+  if (isSelf)
+  {
+    br.selfLostM += m;
+    br.selfLostG += g;
+    br.selfLostSup += sup;
+    if (ut.isWorker()) ++br.selfWorkersLost;
+    if (ut.isResourceDepot()) ++br.selfBasesLost;
+    br.selfLostUnits[uname] += 1;
+  }
+  else if (isAlly)
+  {
+    br.allyLostM += m;
+    br.allyLostG += g;
+    br.allyLostSup += sup;
+    if (ut.isWorker()) ++br.allyWorkersLost;
+    if (ut.isResourceDepot()) ++br.allyBasesLost;
+  }
+  else
+  {
+    br.enemyLostM += m;
+    br.enemyLostG += g;
+    br.enemyLostSup += sup;
+    if (ut.isWorker()) ++br.enemyWorkersLost;
+    if (ut.isResourceDepot()) ++br.enemyBasesLost;
+    br.enemyLostUnits[uname] += 1;
+  }
+
+  if (frame - br.lastPeakScanFrame >= 24 && br.events > 0)
+  {
+    const BWAPI::Position cent(static_cast<int>(br.sumX / br.events), static_cast<int>(br.sumY / br.events));
+    double curSelf = 0.0, curAlly = 0.0, curEnemy = 0.0;
+    scanLocalForces(cent, curSelf, curAlly, curEnemy, nullptr, nullptr);
+    if (curSelf > br.peakLocalSelfSup) br.peakLocalSelfSup = curSelf;
+    if (curAlly > br.peakLocalAllySup) br.peakLocalAllySup = curAlly;
+    if (curEnemy > br.peakLocalEnemySup) br.peakLocalEnemySup = curEnemy;
+    br.lastPeakScanFrame = frame;
+  }
+}
+
+void Runtime::updateBattleTelemetry()
+{
+  for (size_t i = 0; i < battles_.size(); ++i)
+  {
+    BattleRecord& br = battles_[i];
+    if (!br.finalized && (bb_.frame - br.lastFrame) > 336)
+      br.finalized = true;
+    if (br.finalized && isMajorBattle(br) && !br.logged)
+    {
+      br.logged = true;
+      const int tx = (br.events > 0) ? (static_cast<int>(br.sumX / br.events) / 32) : 0;
+      const int ty = (br.events > 0) ? (static_cast<int>(br.sumY / br.events) / 32) : 0;
+      const double selfVal = static_cast<double>(br.selfLostM) + static_cast<double>(br.selfLostG) * 1.5;
+      const double enemyVal = static_cast<double>(br.enemyLostM) + static_cast<double>(br.enemyLostG) * 1.5;
+      const double ratio = computeTradeRatio(enemyVal, selfVal);
+      logLine("battle #" + std::to_string(br.id) + " [" + fmtClock(br.startSec) + "-" + fmtClock(br.endSec) +
+              "] @" + br.zone + "(" + std::to_string(tx) + "," + std::to_string(ty) + ") " +
+              br.mode + "/" + br.strikePhase +
+              ": self=-" + std::to_string(br.selfLostM) + "m/-" + std::to_string(br.selfLostG) + "g(-" +
+              fmtFixed1(br.selfLostSup) + "s) enemy=-" + std::to_string(br.enemyLostM) + "m/-" +
+              std::to_string(br.enemyLostG) + "g(-" + fmtFixed1(br.enemyLostSup) + "s) ratio=" +
+              fmtFixed2(ratio) + " local=(self=" + fmtFixed1(br.peakLocalSelfSup) +
+              ",ally=" + fmtFixed1(br.peakLocalAllySup) + ",enemy=" + fmtFixed1(br.peakLocalEnemySup) +
+              ",res=" + fmtFixed1(br.reserveSupply) + ")");
+    }
+  }
+
+  const int sec = static_cast<int>(bb_.seconds);
+  if (sec >= lastTimelineSec_ + 60 && sec >= 60)
+    recordTimelinePoint(sec);
+
+  if (bb_.frame - lastReportExportFrame_ >= 720)
+    exportMatchReport(false, false);
+}
+
+void Runtime::recordTimelinePoint(int sec)
+{
+  if (timeline_.size() >= 180) return;
+  TimelinePoint tp;
+  tp.sec = sec;
+  tp.minerals = bb_.minerals;
+  tp.gas = bb_.gas;
+  tp.supplyUsed = static_cast<int>(bb_.supplyUsed + 0.001);
+  tp.supplyTotal = static_cast<int>(bb_.supplyTotal + 0.001);
+  tp.workers = bb_.workers;
+  tp.mineralWorkers = bb_.mineralWorkers;
+  tp.gasWorkers = bb_.gasWorkers;
+  BWAPI::Player self = BWAPI::Broodwar->self();
+  if (self)
+  {
+    const BWAPI::UnitType depot = self->getRace().getResourceDepot();
+    const BWAPI::UnitType ref = self->getRace().getRefinery();
+    tp.bases = (depot.isValid() && depot != BWAPI::UnitTypes::Unknown) ? countOwn(depot, true) : 0;
+    tp.refineries = (ref.isValid() && ref != BWAPI::UnitTypes::Unknown) ? countOwn(ref, true) : 0;
+  }
+  tp.mode = bb_.mode;
+  tp.order = bb_.order.kind;
+  tp.strikePhase = strikePhaseStr(strikePhase_);
+  tp.armySupply = bb_.armySupply;
+  tp.strikeSupply = lastStrikeSupply_;
+  tp.reserveSupply = lastReserveSupply_;
+  if (bb_.armyCenterValid)
+    tp.armyCenterTile = BWAPI::TilePosition(bb_.armyCenter.x / 32, bb_.armyCenter.y / 32);
+  if (homeGuardPos_.isValid())
+    tp.homeGuardTile = BWAPI::TilePosition(homeGuardPos_.x / 32, homeGuardPos_.y / 32);
+  tp.cumSelfLostM = cumSelfLostM_;
+  tp.cumSelfLostG = cumSelfLostG_;
+  tp.cumEnemyLostM = cumEnemyLostM_;
+  tp.cumEnemyLostG = cumEnemyLostG_;
+  tp.baseWorkers = bb_.baseWorkerCounts;
+  for (size_t i = 0; i < bb_.combatUnits.size(); ++i)
+  {
+    BWAPI::Unit cu = bb_.combatUnits[i];
+    if (cu && cu->exists()) tp.armyComp[cu->getType().getName()] += 1;
+  }
+  timeline_.push_back(tp);
+  lastTimelineSec_ = sec;
+}
+
+void Runtime::exportMatchReport(bool isFinal, bool isWinner)
+{
+  lastReportExportFrame_ = bb_.frame;
+
+  auto appendIntMap = [](std::string& dst, const std::map<std::string, int>& mp)
+  {
+    dst += "{";
+    bool first = true;
+    for (std::map<std::string, int>::const_iterator it = mp.begin(); it != mp.end(); ++it)
+    {
+      if (!first) dst += ", ";
+      first = false;
+      dst += "\"" + jsonEsc(it->first) + "\": " + std::to_string(it->second);
+    }
+    dst += "}";
+  };
+  auto appendTile = [](std::string& dst, const BWAPI::TilePosition& tp)
+  {
+    if (tp.isValid())
+      dst += "[" + std::to_string(tp.x) + ", " + std::to_string(tp.y) + "]";
+    else
+      dst += "null";
+  };
+
+  std::vector<const BattleRecord*> reportBattles;
+  int majorCount = 0;
+  for (size_t i = 0; i < battles_.size(); ++i)
+  {
+    const bool maj = isMajorBattle(battles_[i]);
+    if (maj) ++majorCount;
+    if (maj || (!battles_[i].finalized && battles_[i].events >= 2))
+      reportBattles.push_back(&battles_[i]);
+  }
+
+  const double totSelfVal = static_cast<double>(cumSelfLostM_) + static_cast<double>(cumSelfLostG_) * 1.5;
+  const double totAllyVal = static_cast<double>(cumAllyLostM_) + static_cast<double>(cumAllyLostG_) * 1.5;
+  const double totEnemyVal = static_cast<double>(cumEnemyLostM_) + static_cast<double>(cumEnemyLostG_) * 1.5;
+
+  std::string s;
+  s.reserve(32768);
+  s += "{\n";
+  s += "  \"meta\": {\n";
+  s += "    \"timestamp\": \"" + jsonEsc(isoTimestamp()) + "\",\n";
+  s += "    \"playerId\": \"" + jsonEsc(matchSelfName_) + "\",\n";
+  s += "    \"selfRace\": \"" + jsonEsc(matchSelfRace_) + "\",\n";
+  s += "    \"map\": \"" + jsonEsc(matchMapName_) + "\",\n";
+  s += "    \"final\": " + std::string(isFinal ? "true" : "false") + ",\n";
+  s += "    \"winner\": " + std::string(isFinal ? (isWinner ? "true" : "false") : "null") + ",\n";
+  s += "    \"durationSec\": " + std::to_string(static_cast<int>(bb_.seconds)) + ",\n";
+  s += "    \"apmMode\": \"" + jsonEsc(apm_.mode()) + "\",\n";
+  s += "    \"selfBase\": "; appendTile(s, bb_.selfBase); s += ",\n";
+  s += "    \"allyBase\": "; appendTile(s, bb_.allyBase); s += ",\n";
+  s += "    \"enemyBase\": "; appendTile(s, bb_.enemyBase); s += ",\n";
+  s += "    \"allies\": [";
+  bool firstP = true;
+  for (size_t i = 0; i < matchParticipants_.size(); ++i)
+  {
+    if (!matchParticipants_[i].isAlly) continue;
+    if (!firstP) s += ", ";
+    firstP = false;
+    s += "{\"name\": \"" + jsonEsc(matchParticipants_[i].name) + "\", \"race\": \"" +
+         jsonEsc(matchParticipants_[i].raceShort) + "\"}";
+  }
+  s += "],\n";
+  s += "    \"enemies\": [";
+  firstP = true;
+  for (size_t i = 0; i < matchParticipants_.size(); ++i)
+  {
+    if (matchParticipants_[i].isAlly) continue;
+    if (!firstP) s += ", ";
+    firstP = false;
+    s += "{\"name\": \"" + jsonEsc(matchParticipants_[i].name) + "\", \"race\": \"" +
+         jsonEsc(matchParticipants_[i].raceShort) + "\"}";
+  }
+  s += "]\n";
+  s += "  },\n";
+
+  s += "  \"totals\": {\n";
+  s += "    \"selfLostM\": " + std::to_string(cumSelfLostM_) + ",\n";
+  s += "    \"selfLostG\": " + std::to_string(cumSelfLostG_) + ",\n";
+  s += "    \"selfLostSup\": " + fmtFixed1(cumSelfLostSup_) + ",\n";
+  s += "    \"selfWorkersLost\": " + std::to_string(cumSelfWorkersLost_) + ",\n";
+  s += "    \"selfBasesLost\": " + std::to_string(cumSelfBasesLost_) + ",\n";
+  s += "    \"allyLostM\": " + std::to_string(cumAllyLostM_) + ",\n";
+  s += "    \"allyLostG\": " + std::to_string(cumAllyLostG_) + ",\n";
+  s += "    \"allyLostSup\": " + fmtFixed1(cumAllyLostSup_) + ",\n";
+  s += "    \"enemyLostM\": " + std::to_string(cumEnemyLostM_) + ",\n";
+  s += "    \"enemyLostG\": " + std::to_string(cumEnemyLostG_) + ",\n";
+  s += "    \"enemyLostSup\": " + fmtFixed1(cumEnemyLostSup_) + ",\n";
+  s += "    \"enemyWorkersLost\": " + std::to_string(cumEnemyWorkersLost_) + ",\n";
+  s += "    \"enemyBasesLost\": " + std::to_string(cumEnemyBasesLost_) + ",\n";
+  s += "    \"tradeRatio\": " + fmtFixed2(computeTradeRatio(totEnemyVal, totSelfVal)) + ",\n";
+  s += "    \"teamTradeRatio\": " + fmtFixed2(computeTradeRatio(totEnemyVal, totSelfVal + totAllyVal)) + ",\n";
+  s += "    \"majorBattles\": " + std::to_string(majorCount) + ",\n";
+  s += "    \"totalBattles\": " + std::to_string(battles_.size()) + "\n";
+  s += "  },\n";
+
+  s += "  \"battles\": [\n";
+  for (size_t i = 0; i < reportBattles.size(); ++i)
+  {
+    const BattleRecord& br = *reportBattles[i];
+    const int tx = (br.events > 0) ? (static_cast<int>(br.sumX / br.events) / 32) : 0;
+    const int ty = (br.events > 0) ? (static_cast<int>(br.sumY / br.events) / 32) : 0;
+    const double sv = static_cast<double>(br.selfLostM) + static_cast<double>(br.selfLostG) * 1.5;
+    const double av = static_cast<double>(br.allyLostM) + static_cast<double>(br.allyLostG) * 1.5;
+    const double ev = static_cast<double>(br.enemyLostM) + static_cast<double>(br.enemyLostG) * 1.5;
+    s += "    {\n";
+    s += "      \"id\": " + std::to_string(br.id) + ",\n";
+    s += "      \"startSec\": " + std::to_string(br.startSec) + ",\n";
+    s += "      \"endSec\": " + std::to_string(br.endSec) + ",\n";
+    s += "      \"clock\": \"" + fmtClock(br.startSec) + "-" + fmtClock(br.endSec) + "\",\n";
+    s += "      \"zone\": \"" + jsonEsc(br.zone) + "\",\n";
+    s += "      \"tile\": [" + std::to_string(tx) + ", " + std::to_string(ty) + "],\n";
+    s += "      \"mode\": \"" + jsonEsc(br.mode) + "\",\n";
+    s += "      \"order\": \"" + jsonEsc(br.order) + "\",\n";
+    s += "      \"strikePhase\": \"" + jsonEsc(br.strikePhase) + "\",\n";
+    s += "      \"deployment\": {\n";
+    s += "        \"armyCenter\": "; appendTile(s, br.armyCenterTile); s += ",\n";
+    s += "        \"strikeCenter\": "; appendTile(s, br.strikeCenterTile); s += ",\n";
+    s += "        \"homeGuard\": "; appendTile(s, br.homeGuardTile); s += ",\n";
+    s += "        \"strikeSupply\": " + fmtFixed1(br.strikeSupply) + ",\n";
+    s += "        \"reserveSupply\": " + fmtFixed1(br.reserveSupply) + ",\n";
+    s += "        \"initLocalSelfSup\": " + fmtFixed1(br.initLocalSelfSup) + ",\n";
+    s += "        \"initLocalAllySup\": " + fmtFixed1(br.initLocalAllySup) + ",\n";
+    s += "        \"initLocalEnemySup\": " + fmtFixed1(br.initLocalEnemySup) + ",\n";
+    s += "        \"peakLocalSelfSup\": " + fmtFixed1(br.peakLocalSelfSup) + ",\n";
+    s += "        \"peakLocalAllySup\": " + fmtFixed1(br.peakLocalAllySup) + ",\n";
+    s += "        \"peakLocalEnemySup\": " + fmtFixed1(br.peakLocalEnemySup) + ",\n";
+    s += "        \"selfComp\": "; appendIntMap(s, br.initSelfComp); s += ",\n";
+    s += "        \"enemyComp\": "; appendIntMap(s, br.initEnemyComp); s += "\n";
+    s += "      },\n";
+    s += "      \"losses\": {\n";
+    s += "        \"selfM\": " + std::to_string(br.selfLostM) + ",\n";
+    s += "        \"selfG\": " + std::to_string(br.selfLostG) + ",\n";
+    s += "        \"selfSup\": " + fmtFixed1(br.selfLostSup) + ",\n";
+    s += "        \"selfWorkers\": " + std::to_string(br.selfWorkersLost) + ",\n";
+    s += "        \"selfBases\": " + std::to_string(br.selfBasesLost) + ",\n";
+    s += "        \"selfUnits\": "; appendIntMap(s, br.selfLostUnits); s += ",\n";
+    s += "        \"allyM\": " + std::to_string(br.allyLostM) + ",\n";
+    s += "        \"allyG\": " + std::to_string(br.allyLostG) + ",\n";
+    s += "        \"allySup\": " + fmtFixed1(br.allyLostSup) + ",\n";
+    s += "        \"enemyM\": " + std::to_string(br.enemyLostM) + ",\n";
+    s += "        \"enemyG\": " + std::to_string(br.enemyLostG) + ",\n";
+    s += "        \"enemySup\": " + fmtFixed1(br.enemyLostSup) + ",\n";
+    s += "        \"enemyWorkers\": " + std::to_string(br.enemyWorkersLost) + ",\n";
+    s += "        \"enemyBases\": " + std::to_string(br.enemyBasesLost) + ",\n";
+    s += "        \"enemyUnits\": "; appendIntMap(s, br.enemyLostUnits); s += "\n";
+    s += "      },\n";
+    s += "      \"tradeRatio\": " + fmtFixed2(computeTradeRatio(ev, sv)) + ",\n";
+    s += "      \"teamTradeRatio\": " + fmtFixed2(computeTradeRatio(ev, sv + av)) + "\n";
+    s += "    }";
+    if (i + 1 < reportBattles.size()) s += ",";
+    s += "\n";
+  }
+  s += "  ],\n";
+
+  s += "  \"timeline\": [\n";
+  for (size_t i = 0; i < timeline_.size(); ++i)
+  {
+    const TimelinePoint& tp = timeline_[i];
+    s += "    {\n";
+    s += "      \"sec\": " + std::to_string(tp.sec) + ",\n";
+    s += "      \"clock\": \"" + fmtClock(tp.sec) + "\",\n";
+    s += "      \"minerals\": " + std::to_string(tp.minerals) + ",\n";
+    s += "      \"gas\": " + std::to_string(tp.gas) + ",\n";
+    s += "      \"supplyUsed\": " + std::to_string(tp.supplyUsed) + ",\n";
+    s += "      \"supplyTotal\": " + std::to_string(tp.supplyTotal) + ",\n";
+    s += "      \"workers\": " + std::to_string(tp.workers) + ",\n";
+    s += "      \"mineralWorkers\": " + std::to_string(tp.mineralWorkers) + ",\n";
+    s += "      \"gasWorkers\": " + std::to_string(tp.gasWorkers) + ",\n";
+    s += "      \"bases\": " + std::to_string(tp.bases) + ",\n";
+    s += "      \"refineries\": " + std::to_string(tp.refineries) + ",\n";
+    s += "      \"mode\": \"" + jsonEsc(tp.mode) + "\",\n";
+    s += "      \"order\": \"" + jsonEsc(tp.order) + "\",\n";
+    s += "      \"strikePhase\": \"" + jsonEsc(tp.strikePhase) + "\",\n";
+    s += "      \"armySupply\": " + fmtFixed1(tp.armySupply) + ",\n";
+    s += "      \"strikeSupply\": " + fmtFixed1(tp.strikeSupply) + ",\n";
+    s += "      \"reserveSupply\": " + fmtFixed1(tp.reserveSupply) + ",\n";
+    s += "      \"armyCenter\": "; appendTile(s, tp.armyCenterTile); s += ",\n";
+    s += "      \"homeGuard\": "; appendTile(s, tp.homeGuardTile); s += ",\n";
+    s += "      \"cumSelfLostM\": " + std::to_string(tp.cumSelfLostM) + ",\n";
+    s += "      \"cumSelfLostG\": " + std::to_string(tp.cumSelfLostG) + ",\n";
+    s += "      \"cumEnemyLostM\": " + std::to_string(tp.cumEnemyLostM) + ",\n";
+    s += "      \"cumEnemyLostG\": " + std::to_string(tp.cumEnemyLostG) + ",\n";
+    s += "      \"baseWorkers\": [";
+    for (size_t k = 0; k < tp.baseWorkers.size(); ++k)
+    {
+      if (k) s += ", ";
+      s += std::to_string(tp.baseWorkers[k]);
+    }
+    s += "],\n";
+    s += "      \"armyComp\": "; appendIntMap(s, tp.armyComp); s += "\n";
+    s += "    }";
+    if (i + 1 < timeline_.size()) s += ",";
+    s += "\n";
+  }
+  s += "  ]\n";
+  s += "}\n";
+
+  const char* tmpPath = "bwapi-data/write/last-match-report.json.tmp";
+  FILE* f = std::fopen(tmpPath, "wb");
+  if (f)
+  {
+    std::fwrite(s.c_str(), 1, s.size(), f);
+    std::fclose(f);
+    MoveFileExA(tmpPath, kLastMatchReportPath, MOVEFILE_REPLACE_EXISTING);
+  }
+  if (isFinal)
+  {
+    CreateDirectoryA(kReportsDir, nullptr);
+    const std::string archPath = std::string(kReportsDir) + "/match_" + fileTimestamp() + "_" +
+                                 sanitizeFileToken(matchSelfName_) + ".json";
+    FILE* af = std::fopen(archPath.c_str(), "wb");
+    if (af)
+    {
+      std::fwrite(s.c_str(), 1, s.size(), af);
+      std::fclose(af);
+    }
+  }
+}
+
 void Runtime::captureMatchParticipants()
 {
   BWAPI::Player self = BWAPI::Broodwar->self();
@@ -2337,6 +3093,24 @@ void Runtime::captureMatchParticipants()
   matchSelfRaceShort_ = raceToShort(self->getRace());
   matchMapName_ = BWAPI::Broodwar->mapName();
   matchParticipants_.clear();
+  battles_.clear();
+  timeline_.clear();
+  nextBattleId_ = 1;
+  lastTimelineSec_ = 0;
+  lastReportExportFrame_ = -100000;
+  cumSelfLostM_ = 0;
+  cumSelfLostG_ = 0;
+  cumSelfWorkersLost_ = 0;
+  cumSelfBasesLost_ = 0;
+  cumSelfLostSup_ = 0.0;
+  cumAllyLostM_ = 0;
+  cumAllyLostG_ = 0;
+  cumAllyLostSup_ = 0.0;
+  cumEnemyLostM_ = 0;
+  cumEnemyLostG_ = 0;
+  cumEnemyWorkersLost_ = 0;
+  cumEnemyBasesLost_ = 0;
+  cumEnemyLostSup_ = 0.0;
 
   for (BWAPI::Player p : BWAPI::Broodwar->getPlayers())
   {
@@ -2929,8 +3703,14 @@ bool Runtime::evalCond(const Json& n)
   {
     const std::string& who = n.get("who").asString();
     const double within = n.has("withinSeconds") ? n.get("withinSeconds").asNumber(5.0) : 5.0;
-    const double ts = (who == "ally") ? bb_.lastDamagedAlly : bb_.lastDamagedSelf;
-    return (bb_.seconds - ts) <= within;
+    if (who == "ally")
+    {
+      if ((bb_.seconds - bb_.lastDamagedAlly) <= within) return true;
+      return bb_.allyExists &&
+             BWAPI::Broodwar->getFrameCount() < allyRescueUntilFrame_ &&
+             allyRescuePos_.isValid();
+    }
+    return (bb_.seconds - bb_.lastDamagedSelf) <= within;
   }
   if (t == "threatAtLeast") return bb_.threatLevel >= n.get("level").asInt(1);
   if (t == "enemyArmySupplyAtLeast") return bb_.enemyArmySupplyVisible >= n.get("value").asNumber(0.0);
@@ -3140,11 +3920,22 @@ bool Runtime::evalProd(const Json& n, const std::string& path, DemandSet& out)
     const BWAPI::UnitType rt = self->getRace().getRefinery();
     if (!rt.isValid() || rt == BWAPI::UnitTypes::Unknown) return false;
     const double target = n.has("refineries") ? evalExpr(n.get("refineries"), 1.0) : 1.0;
+    double dynTarget = target;
+    if (bb_.localGeysers > static_cast<int>(dynTarget) &&
+        bb_.workers >= 20 && bb_.mineralWorkers >= 14)
+    {
+      const int maxByWorkers = bb_.workers / 8 +
+        ((bb_.minerals >= 350 && bb_.gas < 250) ? 1 : 0);
+      const int richCap = (std::min)(bb_.localGeysers, 8);
+      const int desired = (std::min)(richCap, maxByWorkers);
+      if (static_cast<double>(desired) > dynTarget)
+        dynTarget = static_cast<double>(desired);
+    }
     const double perGas = n.has("workers") ? n.get("workers").asNumber(3.0) : 3.0;
     const int total = countOwn(rt, true);
     const int done = countOwn(rt, false);
     bool any = false;
-    if (static_cast<double>(total) < target && !out.filled[ChBuild] &&
+    if (static_cast<double>(total) < dynTarget && !out.filled[ChBuild] &&
         !isBuildLabelCoolingDown("ensureGas") && canBuildStructure(rt))
     {
       Demand bd;
@@ -3242,6 +4033,16 @@ bool Runtime::evalLeaf(const Json& n, Demand& out)
       target = static_cast<double>(bb_.optimalWorkers);
     else if (bb_.optimalWorkers > 0 && target > static_cast<double>(bb_.optimalWorkers))
       target = static_cast<double>(bb_.optimalWorkers);
+    // Hard cap mineral-gathering workers at 26 when >13 patches are available,
+    // allowing extra workers only if a refinery needs gas workers.
+    const BWAPI::UnitType refType = self->getRace().getRefinery();
+    const int allRefs = (refType.isValid() && refType != BWAPI::UnitTypes::Unknown)
+                            ? countOwn(refType, true)
+                            : 0;
+    const int neededGasSlots = (std::min)(allRefs, (std::min)(bb_.localGeysers, 8)) * 3;
+    if (bb_.localMineralPatches > 13 && bb_.mineralWorkers >= 26 &&
+        bb_.gasWorkers >= neededGasSlots)
+      return false;
     const BWAPI::UnitType wt = self->getRace().getWorker();
     if (!wt.isValid() || wt == BWAPI::UnitTypes::Unknown) return false;
     if (static_cast<double>(countOwn(wt, true)) >= target) return false;
@@ -3303,10 +4104,21 @@ bool Runtime::evalLeaf(const Json& n, Demand& out)
     const BWAPI::UnitType rt = self->getRace().getRefinery();
     if (!rt.isValid() || rt == BWAPI::UnitTypes::Unknown) return false;
     const double target = n.has("refineries") ? evalExpr(n.get("refineries"), 1.0) : 1.0;
+    double dynTarget = target;
+    if (bb_.localGeysers > static_cast<int>(dynTarget) &&
+        bb_.workers >= 20 && bb_.mineralWorkers >= 14)
+    {
+      const int maxByWorkers = bb_.workers / 8 +
+        ((bb_.minerals >= 350 && bb_.gas < 250) ? 1 : 0);
+      const int richCap = (std::min)(bb_.localGeysers, 8);
+      const int desired = (std::min)(richCap, maxByWorkers);
+      if (static_cast<double>(desired) > dynTarget)
+        dynTarget = static_cast<double>(desired);
+    }
     const double perGas = n.has("workers") ? n.get("workers").asNumber(3.0) : 3.0;
     const int total = countOwn(rt, true);
     const int done = countOwn(rt, false);
-    if (static_cast<double>(total) < target)
+    if (static_cast<double>(total) < dynTarget)
     {
       if (!canBuildStructure(rt)) return false;
       out = Demand();
@@ -3346,7 +4158,17 @@ bool Runtime::evalLeaf(const Json& n, Demand& out)
     const BWAPI::UnitType depot = self->getRace().getResourceDepot();
     if (!depot.isValid() || depot == BWAPI::UnitTypes::Unknown) return false;
     // countOwn(Zerg_Hatchery, true) automatically includes Lair & Hive so base count stays accurate.
-    if (static_cast<double>(countOwn(depot, true)) >= target) return false;
+    double dynTarget = target;
+    const int curDepotsAll = countOwn(depot, true);
+    const int curDepotsDone = countOwn(depot, false);
+    if (static_cast<double>(curDepotsAll) >= dynTarget &&
+        curDepotsAll < 8 && curDepotsAll == curDepotsDone &&
+        !bb_.expansionSites.empty() &&
+        bb_.minerals >= 750.0 && bb_.armySupply >= 24.0)
+    {
+      dynTarget = static_cast<double>(curDepotsAll + 1);
+    }
+    if (static_cast<double>(curDepotsAll) >= dynTarget) return false;
     if (bb_.expansionSites.empty()) return false;
     double need = minMinerals;
     if (static_cast<double>(depot.mineralPrice()) > need) need = static_cast<double>(depot.mineralPrice());
@@ -3513,6 +4335,7 @@ void Runtime::tickPlan()
     logLine(sig);
   }
   if (exec_) exec_->setDemands(ds);
+  updateBattleTelemetry();
 
   // Export atomic snapshots for the live HUD sidecar (~1s state, ~2s blackbox).
   ++snapshotCounter_;

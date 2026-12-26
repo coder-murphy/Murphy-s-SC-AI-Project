@@ -21,7 +21,7 @@ class GroundRoute
     int goal = -1, used = -1;
     std::vector<int> distance;
   };
-  Field fields_[3];  // Front, home and reinforcement destinations.
+  Field fields_[6];  // Front, home, ally, and patrol destinations.
   int tick_ = 0;
   struct Progress { Position pos; int since = -1, seen = -1; };
   std::map<int, Progress> progress_;

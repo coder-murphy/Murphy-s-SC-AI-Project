@@ -147,6 +147,9 @@ struct PlayerState
   double lastDamagedAny;
   BWAPI::Position lastDamagedSelfPos;
   bool lastDamagedSelfPosValid;
+  BWAPI::Position lastDamagedAllyPos;
+  bool lastDamagedAllyPosValid;
+  std::vector<BWAPI::Position> allyDepotPos;
   int homeAlertUntil = -1;
   BWAPI::Position homeAlertPos = BWAPI::Positions::None;
 
@@ -243,6 +246,7 @@ public:
   void onSendText(const std::string& text);
   void onReceiveText(BWAPI::Player player, const std::string& text);
   void onPlayerLeft(BWAPI::Player player);
+  void onUnitDestroy(BWAPI::Unit unit);
 
   // Accessors used by Executor and race strategies.
   PlayerState& bb() { return bb_; }
@@ -289,6 +293,8 @@ public:
   // building for a few seconds so units do not ping-pong between the front and rally point.
   BWAPI::Position defendAnchor_;
   int defendAnchorUntilFrame_;
+  BWAPI::Position allyRescuePos_;
+  int allyRescueUntilFrame_;
 
   // 2-squad wave reinforcement & high-ground cohesion staging (prevents 1-by-1 trickle attacks).
   std::set<int> strikeSquadIds_;
@@ -388,11 +394,134 @@ public:
   };
   std::vector<BlockedTile> blockedTiles_;
   std::map<std::string, int> buildLabelCooldown_;
-  void blockBuildAttempt(const std::string& label, const BWAPI::TilePosition& tile, int frame);
+  void blockBuildAttempt(const std::string& label, const BWAPI::TilePosition& tile, int frame, int cooldownFrames = 60);
   bool isTileBlocked(const BWAPI::TilePosition& tile) const;
   bool isBuildLabelCoolingDown(const std::string& label) const;
 
+  struct BattleRecord
+  {
+    int id;
+    int startFrame;
+    int lastFrame;
+    int startSec;
+    int endSec;
+    double sumX;
+    double sumY;
+    int events;
+    std::string zone;
+    std::string mode;
+    std::string order;
+    std::string strikePhase;
+    BWAPI::TilePosition armyCenterTile;
+    BWAPI::TilePosition strikeCenterTile;
+    BWAPI::TilePosition homeGuardTile;
+    double strikeSupply;
+    double reserveSupply;
+    double initLocalSelfSup;
+    double initLocalAllySup;
+    double initLocalEnemySup;
+    double peakLocalSelfSup;
+    double peakLocalAllySup;
+    double peakLocalEnemySup;
+    int lastPeakScanFrame;
+    std::map<std::string, int> initSelfComp;
+    std::map<std::string, int> initEnemyComp;
+    int selfLostM;
+    int selfLostG;
+    double selfLostSup;
+    int selfWorkersLost;
+    int selfBasesLost;
+    int allyLostM;
+    int allyLostG;
+    double allyLostSup;
+    int allyWorkersLost;
+    int allyBasesLost;
+    int enemyLostM;
+    int enemyLostG;
+    double enemyLostSup;
+    int enemyWorkersLost;
+    int enemyBasesLost;
+    std::map<std::string, int> selfLostUnits;
+    std::map<std::string, int> enemyLostUnits;
+    bool finalized;
+    bool logged;
+    BattleRecord()
+      : id(0), startFrame(0), lastFrame(0), startSec(0), endSec(0),
+        sumX(0.0), sumY(0.0), events(0),
+        armyCenterTile(BWAPI::TilePositions::None),
+        strikeCenterTile(BWAPI::TilePositions::None),
+        homeGuardTile(BWAPI::TilePositions::None),
+        strikeSupply(0.0), reserveSupply(0.0),
+        initLocalSelfSup(0.0), initLocalAllySup(0.0), initLocalEnemySup(0.0),
+        peakLocalSelfSup(0.0), peakLocalAllySup(0.0), peakLocalEnemySup(0.0),
+        lastPeakScanFrame(-100000),
+        selfLostM(0), selfLostG(0), selfLostSup(0.0), selfWorkersLost(0), selfBasesLost(0),
+        allyLostM(0), allyLostG(0), allyLostSup(0.0), allyWorkersLost(0), allyBasesLost(0),
+        enemyLostM(0), enemyLostG(0), enemyLostSup(0.0), enemyWorkersLost(0), enemyBasesLost(0),
+        finalized(false), logged(false)
+    {}
+  };
+
+  struct TimelinePoint
+  {
+    int sec;
+    int minerals;
+    int gas;
+    int supplyUsed;
+    int supplyTotal;
+    int workers;
+    int mineralWorkers;
+    int gasWorkers;
+    int bases;
+    int refineries;
+    std::string mode;
+    std::string order;
+    std::string strikePhase;
+    double armySupply;
+    double strikeSupply;
+    double reserveSupply;
+    BWAPI::TilePosition armyCenterTile;
+    BWAPI::TilePosition homeGuardTile;
+    int cumSelfLostM;
+    int cumSelfLostG;
+    int cumEnemyLostM;
+    int cumEnemyLostG;
+    std::vector<int> baseWorkers;
+    std::map<std::string, int> armyComp;
+    TimelinePoint()
+      : sec(0), minerals(0), gas(0), supplyUsed(0), supplyTotal(0),
+        workers(0), mineralWorkers(0), gasWorkers(0), bases(0), refineries(0),
+        armySupply(0.0), strikeSupply(0.0), reserveSupply(0.0),
+        armyCenterTile(BWAPI::TilePositions::None),
+        homeGuardTile(BWAPI::TilePositions::None),
+        cumSelfLostM(0), cumSelfLostG(0), cumEnemyLostM(0), cumEnemyLostG(0)
+    {}
+  };
+
 private:
+  std::vector<BattleRecord> battles_;
+  std::vector<TimelinePoint> timeline_;
+  int nextBattleId_;
+  int lastTimelineSec_;
+  int lastReportExportFrame_;
+  int cumSelfLostM_;
+  int cumSelfLostG_;
+  int cumSelfWorkersLost_;
+  int cumSelfBasesLost_;
+  double cumSelfLostSup_;
+  int cumAllyLostM_;
+  int cumAllyLostG_;
+  double cumAllyLostSup_;
+  int cumEnemyLostM_;
+  int cumEnemyLostG_;
+  int cumEnemyWorkersLost_;
+  int cumEnemyBasesLost_;
+  double cumEnemyLostSup_;
+
+  void updateBattleTelemetry();
+  void recordTimelinePoint(int sec);
+  void exportMatchReport(bool isFinal, bool isWinner);
+
   // plan
   bool reloadPlanIfChanged();
   bool reloadRuntimeConfigIfChanged(bool announce);

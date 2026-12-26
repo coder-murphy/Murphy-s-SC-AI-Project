@@ -17,6 +17,7 @@ public:
   virtual void onSendText(std::string text) override;
   virtual void onReceiveText(BWAPI::Player player, std::string text) override;
   virtual void onPlayerLeft(BWAPI::Player player) override;
+  virtual void onUnitDestroy(BWAPI::Unit unit) override;
 
 private:
   scai::Runtime runtime_;

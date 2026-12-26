@@ -616,7 +616,22 @@ BWAPI::TilePosition TerranStrategy::findBunkerTile(const Runtime& rt) const
     if (bestIdx >= 0) bunkerCounts[static_cast<size_t>(bestIdx)] += 1;
   }
 
-  struct DepotInfo { BWAPI::TilePosition tp; int nearBunkers; bool isExpansion; double prio; };
+  const BWAPI::UnitType bType = BWAPI::UnitTypes::Terran_Bunker;
+  const int bw = bType.tileWidth();
+  const int bh = bType.tileHeight();
+  const BWAPI::TilePosition outGoal = st.enemyBase.isValid()
+                                          ? st.enemyBase
+                                          : BWAPI::TilePosition(mw / 2, mh / 2);
+  const BaseExitInfo mainExit = st.selfBase.isValid() ? analyzeBaseExit(st.selfBase, outGoal) : BaseExitInfo();
+
+  struct DepotInfo
+  {
+    BWAPI::TilePosition tp;
+    int nearBunkers;
+    int bfDist;
+    BaseExitInfo exitInfo;
+    std::vector<int> bfsDist;
+  };
   std::vector<DepotInfo> ordered;
   ordered.reserve(depots.size());
   for (size_t i = 0; i < depots.size(); ++i)
@@ -625,26 +640,23 @@ BWAPI::TilePosition TerranStrategy::findBunkerTile(const Runtime& rt) const
     const int nb = bunkerCounts[i];
     if (nb >= 2) continue;
     const bool isExp = st.selfBase.isValid() && tileDist(dp, st.selfBase) > 8.0;
-    const BWAPI::Position dpos = baseCenter(dp);
-    double prio = (mainPos.isValid() ? dpos.getDistance(mainPos) : 0.0) * 0.5;
-    if (enemyPos.isValid()) prio -= dpos.getDistance(enemyPos) * 0.35;
-    ordered.push_back(DepotInfo{ dp, nb, isExp, prio });
+    std::vector<int> candBfsDist;
+    const BaseExitInfo exitInfo = analyzeBaseExit(dp, outGoal, &candBfsDist);
+    if (!exitInfo.valid) continue;
+    // Skip safe back-door peninsula expansions for Bunkers (they sit behind Main's ramp;
+    // Missile Turrets still protect them against drops/air).
+    if (isExp && mainExit.leadsToBattlefield && exitInfo.leadsToBattlefield &&
+        exitInfo.battlefieldDist > mainExit.battlefieldDist + 6)
+      continue;
+    const int bfDist = (exitInfo.battlefieldDist >= 0) ? exitInfo.battlefieldDist : 0x7fffffff;
+    ordered.push_back(DepotInfo{ dp, nb, bfDist, exitInfo, std::move(candBfsDist) });
   }
   if (ordered.empty()) return BWAPI::TilePositions::None;
   std::sort(ordered.begin(), ordered.end(), [](const DepotInfo& a, const DepotInfo& b)
   {
     if (a.nearBunkers != b.nearBunkers) return a.nearBunkers < b.nearBunkers;
-    if (a.isExpansion != b.isExpansion) return a.isExpansion && !b.isExpansion;
-    return a.prio > b.prio;
+    return a.bfDist < b.bfDist;
   });
-
-  const BWAPI::UnitType bType = BWAPI::UnitTypes::Terran_Bunker;
-  const int bw = bType.tileWidth();
-  const int bh = bType.tileHeight();
-  const BWAPI::TilePosition outGoal = st.enemyBase.isValid()
-                                          ? st.enemyBase
-                                          : BWAPI::TilePosition(mw / 2, mh / 2);
-  std::vector<int> bfsDist;
 
   for (size_t di = 0; di < ordered.size(); ++di)
   {
@@ -653,8 +665,8 @@ BWAPI::TilePosition TerranStrategy::findBunkerTile(const Runtime& rt) const
     const double bcx = dp.x + 2.0;
     const double bcy = dp.y + 1.5;
 
-    const BaseExitInfo exitInfo = analyzeBaseExit(dp, outGoal, &bfsDist);
-    if (!exitInfo.valid) continue;
+    const BaseExitInfo& exitInfo = ordered[di].exitInfo;
+    const std::vector<int>& bfsDist = ordered[di].bfsDist;
 
     const int depotElev = exitInfo.depotElev;
     const double anchorX = exitInfo.anchorX;
@@ -1933,8 +1945,9 @@ void TerranStrategy::microSpecialUnits(Runtime& rt)
       const bool safeToSiege = !inElasticRetreat || nearDefLine || minGd >= 8.0 * 32.0;
       const bool combatSiege = (safeToSiege && hasMidGround && minGd >= 2.5 * 32.0);
       const bool inStrike = (rt.strikeSquadIds_.find(u->getID()) != rt.strikeSquadIds_.end());
-      const bool passiveOrGuardOrder = (b.order.kind != "assist" && b.order.kind != "follow" && b.order.kind != "retreat");
-      const bool distantDefThreat = (b.order.kind == "defend" && rt.defendAnchor_.isValid() &&
+      const bool passiveOrGuardOrder = (b.order.kind != "follow" && b.order.kind != "retreat");
+      const bool distantDefThreat = (b.order.kind == "defend" && b.order.target != "allyBase" &&
+                                     rt.defendAnchor_.isValid() &&
                                      frame < rt.defendAnchorUntilFrame_ &&
                                      u->getDistance(rt.defendAnchor_) > 12.5 * 32.0);
       const bool wantPreSiege = !combatSiege && !inStrike && passiveOrGuardOrder && !distantDefThreat &&
@@ -2012,9 +2025,13 @@ void TerranStrategy::microSpecialUnits(Runtime& rt)
                                        u->getDistance(strikeCenter) > 10.0 * 32.0);
         strikeAllowUnsiege = (closerSieged >= leapfrogCoverCount) || behindFrontSiege || stragglerCatchUp;
       }
-      const bool tankNeedsToMove = (b.order.kind == "assist" || b.order.kind == "follow" || b.order.kind == "retreat") ||
-                                   strikeAllowUnsiege ||
-                                   (b.order.kind == "defend" && rt.defendAnchor_.isValid() &&
+      const bool allyRescueOrder = (b.order.kind == "assist") ||
+                                   (b.order.kind == "defend" && b.order.target == "allyBase");
+      const bool tankNeedsToMove = (b.order.kind == "follow" || b.order.kind == "retreat") ||
+                                   (allyRescueOrder && inStrike) ||
+                                   (b.order.kind == "attack" && inStrike && strikeAllowUnsiege) ||
+                                   (b.order.kind == "defend" && b.order.target != "allyBase" &&
+                                    rt.defendAnchor_.isValid() &&
                                     frame < rt.defendAnchorUntilFrame_ &&
                                     u->getDistance(rt.defendAnchor_) > 12.5 * 32.0);
       bool staleDefPos = false;
@@ -2642,7 +2659,7 @@ void TerranStrategy::manageVultureMapControl(Runtime& rt)
     rt.mapControlVultureIds_.clear();
     return;
   }
-  if (totalVultures < 3)
+  if (totalVultures < 2)
   {
     rt.mapControlVultureIds_.clear();
     return;
@@ -2754,6 +2771,7 @@ void TerranStrategy::manageVultureMapControl(Runtime& rt)
     const BWAPI::Position cp(static_cast<int>(clusters[c].sx / clusters[c].cnt),
                              static_cast<int>(clusters[c].sy / clusters[c].cnt));
     if (!cp.isValid() || isExcludedBase(cp)) continue;
+    if (homeCenter.isValid() && !BWAPI::Broodwar->hasPath(homeCenter, cp)) continue;
     patrol.push_back(cp);
     bool mined = false;
     for (size_t m = 0; m < friendlyMines.size(); ++m)
@@ -2769,6 +2787,7 @@ void TerranStrategy::manageVultureMapControl(Runtime& rt)
     if (!tp.isValid()) continue;
     const BWAPI::Position sp = baseCenter(tp);
     if (isExcludedBase(sp)) continue;
+    if (homeCenter.isValid() && !BWAPI::Broodwar->hasPath(homeCenter, sp)) continue;
     bool dup = false;
     for (size_t p = 0; p < patrol.size(); ++p)
     {
@@ -3069,7 +3088,7 @@ void TerranStrategy::manageVultureMapControl(Runtime& rt)
       }
     }
   }
-  if (wingCenter.getDistance(goal) <= 5.5 * 32.0 && !goalNeedsMine)
+  if (wingCenter.getDistance(goal) <= 6.5 * 32.0 && !goalNeedsMine)
   {
     vulturePatrolIdx_ = (vulturePatrolIdx_ + 1) % patrol.size();
     if (vulturePatrolIdx_ == 0) vultureFlankDir_ = -vultureFlankDir_;
@@ -3095,18 +3114,44 @@ void TerranStrategy::manageVultureMapControl(Runtime& rt)
     }
   }
 
-  BWAPI::Unitset batch;
+  struct WingBatch { BWAPI::Position stepGoal; BWAPI::Unitset units; };
+  std::vector<WingBatch> batches;
+  std::vector<BWAPI::Position> turns;
   for (size_t i = 0; i < navigators.size(); ++i)
   {
     BWAPI::Unit v = navigators[i];
+    BWAPI::Position stepGoal = goal;
+    if (!rt.groundRoute_.direct(v->getPosition(), goal))
+    {
+      const bool retry = rt.groundRoute_.stalled(v, frame);
+      const BWAPI::Position prev = (v->getOrder() == BWAPI::Orders::Move)
+                                       ? v->getOrderTargetPosition()
+                                       : BWAPI::Positions::None;
+      stepGoal = rt.groundRoute_.waypoint(v->getPosition(), goal, turns, prev, retry);
+      if (stepGoal != goal && std::find(turns.begin(), turns.end(), stepGoal) == turns.end())
+        turns.push_back(stepGoal);
+    }
+    const int skipRad = (stepGoal != goal) ? 8 : (5 * 32);
     if (v->getOrder() == BWAPI::Orders::Move &&
         v->getOrderTargetPosition().isValid() &&
-        v->getOrderTargetPosition().getDistance(goal) <= 5 * 32)
+        v->getOrderTargetPosition().getDistance(stepGoal) <= skipRad)
       continue;
-    batch.insert(v);
+    auto batch = std::find_if(batches.begin(), batches.end(), [&](const WingBatch& wb) {
+      return wb.stepGoal == stepGoal && wb.units.size() < 12;
+    });
+    if (batch == batches.end())
+    {
+      batches.push_back(WingBatch{ stepGoal, {} });
+      batch = batches.end() - 1;
+    }
+    batch->units.insert(v);
   }
-  if (!batch.empty() && rt.allowAction(ApmPriority::Standard) && batch.move(goal))
-    rt.commitAction();
+  for (size_t i = 0; i < batches.size(); ++i)
+  {
+    if (!rt.allowAction(ApmPriority::Standard)) break;
+    if (batches[i].units.move(batches[i].stepGoal))
+      rt.commitAction();
+  }
 }
 
 void TerranStrategy::microWraiths(Runtime& rt)

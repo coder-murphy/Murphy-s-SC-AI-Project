@@ -37,3 +37,8 @@ void ScAiModule::onPlayerLeft(BWAPI::Player player)
 {
   runtime_.onPlayerLeft(player);
 }
+
+void ScAiModule::onUnitDestroy(BWAPI::Unit unit)
+{
+  runtime_.onUnitDestroy(unit);
+}
