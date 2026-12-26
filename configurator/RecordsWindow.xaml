@@ -8,6 +8,27 @@
         Background="#0B0E14"
         FontFamily="Segoe UI, Microsoft YaHei UI">
 
+    <Window.Resources>
+        <Style x:Key="RecordSelector" TargetType="ComboBox" BasedOn="{StaticResource MaterialDesignOutlinedComboBox}">
+            <Setter Property="Height" Value="32" />
+            <Setter Property="MinHeight" Value="0" />
+            <Setter Property="Padding" Value="9,0,6,0" />
+            <Setter Property="FontSize" Value="12.5" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="Foreground" Value="#E2E8F0" />
+            <Setter Property="BorderBrush" Value="#394D66" />
+            <Setter Property="MaxDropDownHeight" Value="270" />
+            <Setter Property="ItemContainerStyle">
+                <Setter.Value>
+                    <Style TargetType="ComboBoxItem" BasedOn="{StaticResource MaterialDesignComboBoxItemStyle}">
+                        <Setter Property="MinHeight" Value="28" />
+                        <Setter Property="Padding" Value="10,4" />
+                    </Style>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Window.Resources>
+
     <Grid Margin="18,14,18,14">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
@@ -25,12 +46,21 @@
             </Grid.ColumnDefinitions>
 
             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                <materialDesign:PackIcon Kind="TrophyOutline" Width="26" Height="26" Foreground="#FFB300" VerticalAlignment="Center" />
-                <TextBlock Text="选择 ID：" FontSize="13" FontWeight="SemiBold" Foreground="#CBD5E1"
-                           VerticalAlignment="Center" Margin="10,0,8,0" />
-                <ComboBox x:Name="IdSelector" MinWidth="260" Foreground="White"
-                          SelectionChanged="IdSelector_SelectionChanged"
-                          Style="{StaticResource MaterialDesignOutlinedComboBox}" />
+                <materialDesign:PackIcon Kind="TrophyOutline" Width="22" Height="22" Foreground="#FFB300" VerticalAlignment="Center" />
+                <TextBlock Text="玩家 ID" FontSize="13" FontWeight="SemiBold" Foreground="#CBD5E1"
+                           VerticalAlignment="Center" Margin="8,0" />
+                <ComboBox x:Name="IdSelector" Width="188" Style="{StaticResource RecordSelector}"
+                          SelectionChanged="Selector_SelectionChanged" AutomationProperties.Name="玩家 ID"
+                          ToolTip="{Binding SelectedItem, RelativeSource={RelativeSource Self}}">
+                    <ComboBox.ItemTemplate>
+                        <DataTemplate>
+                            <TextBlock Text="{Binding}" TextTrimming="CharacterEllipsis" />
+                        </DataTemplate>
+                    </ComboBox.ItemTemplate>
+                </ComboBox>
+                <ComboBox x:Name="RaceSelector" Width="82" Margin="8,0,0,0" Visibility="Collapsed"
+                          Style="{StaticResource RecordSelector}" AutomationProperties.Name="战绩种族"
+                          SelectionChanged="Selector_SelectionChanged" />
             </StackPanel>
 
             <TextBlock x:Name="StatusLabel" Grid.Column="1" Margin="14,0,14,0" VerticalAlignment="Center"
@@ -64,7 +94,7 @@
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
                 <StackPanel>
-                    <TextBlock Text="当前战绩档案 (Id(种族))" FontSize="11" Foreground="#8EA3BC" />
+                    <TextBlock Text="当前战绩档案" FontSize="11" Foreground="#8EA3BC" />
                     <TextBlock x:Name="ProfileTitleText" Text="尚无对局记录" FontSize="22" FontWeight="Bold"
                                Foreground="#FFD180" Margin="0,2,0,0" />
                 </StackPanel>

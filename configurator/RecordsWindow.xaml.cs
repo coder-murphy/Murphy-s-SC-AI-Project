@@ -13,7 +13,10 @@ public partial class RecordsWindow : Window
     private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromSeconds(5) };
     private string _clientDir;
     private bool _suppressSelection;
-    private Dictionary<string, ProfileAggregate> _profiles = new(StringComparer.Ordinal);
+    private string? _selectedId;
+    private string? _selectedRace;
+    private ProfileAggregate? _latest;
+    private List<ProfileAggregate> _profiles = [];
 
     private static readonly SolidColorBrush BrushWin = FreezeBrush(Color.FromRgb(110, 231, 183));
     private static readonly SolidColorBrush BrushLoss = FreezeBrush(Color.FromRgb(251, 113, 133));
@@ -38,6 +41,8 @@ public partial class RecordsWindow : Window
 
     public void UpdateClientDir(string clientDir)
     {
+        if (!string.Equals(clientDir, _clientDir, StringComparison.OrdinalIgnoreCase))
+            _selectedId = _selectedRace = null;
         _clientDir = clientDir;
         RefreshRecords();
     }
@@ -58,24 +63,87 @@ public partial class RecordsWindow : Window
         }
     }
 
-    private void IdSelector_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    private void Selector_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_suppressSelection) return;
-        if (IdSelector.SelectedItem is string title && _profiles.TryGetValue(title, out var agg))
-            RenderProfile(agg);
+        _selectedId = IdSelector.SelectedItem as string;
+        _selectedRace = sender == RaceSelector ? RaceSelector.SelectedItem as string : null;
+        RenderSelection();
+    }
+
+    private static HashSet<string> ReadCharacterIds(string clientDir)
+    {
+        var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var dir = Path.Combine(clientDir, "characters");
+        if (!Directory.Exists(dir)) return ids;
+        try
+        {
+            foreach (var file in Directory.EnumerateFiles(dir))
+            {
+                var ext = Path.GetExtension(file);
+                if (!ext.Equals(".mpc", StringComparison.OrdinalIgnoreCase) &&
+                    !ext.Equals(".spc", StringComparison.OrdinalIgnoreCase)) continue;
+                var id = Path.GetFileNameWithoutExtension(file);
+                if (!string.IsNullOrWhiteSpace(id)) ids.Add(id);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // The game directory can disappear during refresh. History IDs still work.
+        }
+        return ids;
+    }
+
+    private static string PlayerId(JsonElement row, string title)
+    {
+        if (row.TryGetProperty("playerId", out var field) && field.GetString() is string id && !string.IsNullOrWhiteSpace(id))
+            return id;
+        // Older records only carry the composite title, e.g. "Bot(Protoss)".
+        var start = title.LastIndexOf('(');
+        return start > 0 && title.EndsWith(')') &&
+            title[(start + 1)..^1] is "Terran" or "Protoss" or "Zerg" or "Unknown" or "T" or "P" or "Z" or "U"
+            ? title[..start] : title;
+    }
+
+    private void SetOptions(ComboBox selector, List<string> values, string? selected)
+    {
+        _suppressSelection = true;
+        try
+        {
+            // Keep an open menu and its scroll position intact across timer ticks.
+            if (selector.ItemsSource is not List<string> current || !current.SequenceEqual(values))
+                selector.ItemsSource = values;
+            selector.IsEnabled = values.Count > 0;
+            selector.SelectedItem = selected ?? values.FirstOrDefault();
+        }
+        finally { _suppressSelection = false; }
+    }
+
+    private void RenderSelection()
+    {
+        var id = IdSelector.SelectedItem as string;
+        var profiles = _profiles.Where(p => string.Equals(p.PlayerId, id, StringComparison.OrdinalIgnoreCase)).ToList();
+        var races = profiles.Select(p => p.RaceName).Distinct().ToList();
+        if (_selectedRace != null && !races.Contains(_selectedRace)) _selectedRace = null;
+        var recentRace = _latest != null && profiles.Contains(_latest) ? _latest.RaceName : null;
+        SetOptions(RaceSelector, races, _selectedRace ?? recentRace);
+        RaceSelector.Visibility = races.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
+        var race = RaceSelector.SelectedItem as string;
+        var selected = profiles.FirstOrDefault(p => p.RaceName == race);
+        if (selected != null) RenderProfile(selected);
+        else RenderEmpty(id);
     }
 
     private void RefreshRecords()
     {
+        var parsed = new Dictionary<string, ProfileAggregate>(StringComparer.OrdinalIgnoreCase);
+        ProfileAggregate? latest = null;
+        string? error = null;
         try
         {
             var writeDir = Path.Combine(_clientDir, "bwapi-data", "write");
             var historyPath = Path.Combine(writeDir, "match-history.jsonl");
             var recordsPath = Path.Combine(writeDir, "match-records.json");
-
-            var parsed = new Dictionary<string, ProfileAggregate>(StringComparer.Ordinal);
-            string? latestTitle = null;
-            int totalRows = 0;
 
             if (File.Exists(historyPath))
             {
@@ -89,15 +157,6 @@ public partial class RecordsWindow : Window
                         var r = doc.RootElement;
                         var title = r.TryGetProperty("title", out var tEl) ? (tEl.GetString() ?? "") : "";
                         if (string.IsNullOrWhiteSpace(title)) continue;
-
-                        if (!parsed.TryGetValue(title, out var agg))
-                        {
-                            var selfRaceShort = r.TryGetProperty("selfRaceShort", out var rsEl)
-                                ? (rsEl.GetString() ?? "T")
-                                : "T";
-                            agg = new ProfileAggregate(title, string.IsNullOrWhiteSpace(selfRaceShort) ? "T" : selfRaceShort);
-                            parsed[title] = agg;
-                        }
 
                         var win = r.TryGetProperty("winner", out var wEl) && wEl.ValueKind == JsonValueKind.True;
                         var cat = r.TryGetProperty("category", out var cEl) ? (cEl.GetString() ?? "skirmish") : "skirmish";
@@ -120,6 +179,11 @@ public partial class RecordsWindow : Window
                             }
                         }
 
+                        var id = PlayerId(r, title);
+                        var race = r.TryGetProperty("selfRaceShort", out var rs) ? rs.GetString() ?? "T" : "T";
+                        var key = $"{id}({race})";
+                        if (!parsed.TryGetValue(key, out var agg))
+                            parsed[key] = agg = new ProfileAggregate(id, title, race);
                         agg.AddMatch(cat, win, oppRaces);
                         agg.RecentMatches.Add(new MatchRow
                         {
@@ -136,8 +200,7 @@ public partial class RecordsWindow : Window
                             Map = map,
                             OpponentsText = string.Join(", ", oppNames)
                         });
-                        latestTitle = title;
-                        ++totalRows;
+                        latest = agg;
                     }
                     catch
                     {
@@ -145,7 +208,7 @@ public partial class RecordsWindow : Window
                     }
                 }
             }
-            else if (File.Exists(recordsPath))
+            if (parsed.Count == 0 && File.Exists(recordsPath))
             {
                 using var doc = JsonDocument.Parse(File.ReadAllText(recordsPath));
                 if (doc.RootElement.TryGetProperty("profiles", out var profs) && profs.ValueKind == JsonValueKind.Array)
@@ -155,50 +218,38 @@ public partial class RecordsWindow : Window
                         var title = p.TryGetProperty("title", out var tEl) ? (tEl.GetString() ?? "") : "";
                         if (string.IsNullOrWhiteSpace(title)) continue;
                         var rs = p.TryGetProperty("selfRaceShort", out var rsEl) ? (rsEl.GetString() ?? "T") : "T";
-                        var agg = new ProfileAggregate(title, string.IsNullOrWhiteSpace(rs) ? "T" : rs);
+                        var agg = new ProfileAggregate(PlayerId(p, title), title, rs);
                         agg.LoadFromSummary(p);
                         parsed[title] = agg;
-                        latestTitle ??= title;
+                        latest ??= agg;
                     }
                 }
-            }
-
-            _profiles = parsed;
-            var prevSelected = IdSelector.SelectedItem as string;
-            var titles = _profiles.Keys.OrderBy(k => k, StringComparer.Ordinal).ToList();
-
-            _suppressSelection = true;
-            IdSelector.ItemsSource = titles;
-            if (prevSelected != null && _profiles.ContainsKey(prevSelected))
-                IdSelector.SelectedItem = prevSelected;
-            else if (latestTitle != null && _profiles.ContainsKey(latestTitle))
-                IdSelector.SelectedItem = latestTitle;
-            else if (titles.Count > 0)
-                IdSelector.SelectedIndex = 0;
-            _suppressSelection = false;
-
-            if (IdSelector.SelectedItem is string sel && _profiles.TryGetValue(sel, out var selectedAgg))
-            {
-                RenderProfile(selectedAgg);
-                StatusLabel.Text = $"已加载 {titles.Count} 个 ID 档案 · 共 {totalRows} 场记录 · {DateTime.Now:HH:mm:ss}";
-            }
-            else
-            {
-                RenderEmpty();
-                StatusLabel.Text = "完成一局有对手的对战后，AI 会自动记录胜负。";
             }
         }
         catch (Exception ex)
         {
-            StatusLabel.Text = "读取战绩失败：" + ex.Message;
+            error = "读取战绩失败：" + ex.Message;
         }
+
+        _profiles = parsed.Values.ToList();
+        _latest = latest;
+        var ids = ReadCharacterIds(_clientDir);
+        ids.UnionWith(_profiles.Select(p => p.PlayerId));
+        if (_selectedId != null && !ids.Contains(_selectedId)) _selectedId = _selectedRace = null;
+        var preferred = _selectedId ?? latest?.PlayerId;
+        var sorted = ids.OrderBy(id => id, StringComparer.OrdinalIgnoreCase).ToList();
+        SetOptions(IdSelector, sorted, preferred != null && ids.TryGetValue(preferred, out var displayId) ? displayId : null);
+        RenderSelection();
+        StatusLabel.Text = error ?? (ids.Count == 0
+            ? "未找到本机 ID 或对局记录"
+            : $"{ids.Count} 个 ID · 共 {_profiles.Sum(p => p.GameCount)} 场对局");
     }
 
-    private void RenderEmpty()
+    private void RenderEmpty(string? id)
     {
-        ProfileTitleText.Text = "尚无对局记录";
+        ProfileTitleText.Text = id ?? "尚无玩家档案";
         OverallSummaryText.Text = "0胜 0负 · 胜率 --";
-        OverallDetailText.Text = "按 AI 视角统计，旧版对局不会补录";
+        OverallDetailText.Text = id == null ? "请检查客户端的 characters 目录" : "该 ID 暂无战绩，完成对战后自动记录";
         SoloSummaryText.Text = "0胜 0负 · --";
         TeamSummaryText.Text = "0胜 0负 · --";
         SkirmishSummaryText.Text = "0胜 0负 · --";
@@ -288,24 +339,28 @@ public partial class RecordsWindow : Window
 
     private sealed class ProfileAggregate
     {
+        public string PlayerId { get; }
         public string Title { get; }
         public string SelfRaceShort { get; }
+        public string RaceName => SelfRaceShort switch { "T" => "人族", "Z" => "虫族", "P" => "神族", _ => "未知" };
         public int SoloWins { get; private set; }
         public int SoloLosses { get; private set; }
         public int TeamWins { get; private set; }
         public int TeamLosses { get; private set; }
         public int SkirmishWins { get; private set; }
         public int SkirmishLosses { get; private set; }
+        public int GameCount => SoloWins + SoloLosses + TeamWins + TeamLosses + SkirmishWins + SkirmishLosses;
 
         public Dictionary<string, (int w, int l)> SoloByRace { get; } = new(StringComparer.Ordinal);
         public Dictionary<string, (int w, int l)> TeamByRace { get; } = new(StringComparer.Ordinal);
         public Dictionary<string, (int w, int l, int pts)> SkirmishByRace { get; } = new(StringComparer.Ordinal);
         public List<MatchRow> RecentMatches { get; } = new();
 
-        public ProfileAggregate(string title, string selfRaceShort)
+        public ProfileAggregate(string playerId, string title, string selfRaceShort)
         {
+            PlayerId = playerId;
             Title = title;
-            SelfRaceShort = selfRaceShort;
+            SelfRaceShort = string.IsNullOrWhiteSpace(selfRaceShort) ? "T" : selfRaceShort;
         }
 
         public void AddMatch(string category, bool win, List<string> oppRaces)
