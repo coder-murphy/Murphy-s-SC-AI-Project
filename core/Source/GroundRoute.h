@@ -121,12 +121,12 @@ public:
     if (frame >= nextCleanup_)
     {
       for (auto it = progress_.begin(); it != progress_.end(); )
-        if (frame - it->second.seen > 24) it = progress_.erase(it); else ++it;
+        if (frame - it->second.seen > 72) it = progress_.erase(it); else ++it;
       nextCleanup_ = frame + 240;
     }
     auto& progress = progress_[unit->getID()];
     const auto pos = unit->getPosition();
-    if (progress.since < 0 || frame - progress.seen > 24 || progress.pos.getDistance(pos) >= 24)
+    if (progress.since < 0 || frame - progress.seen > 72 || progress.pos.getDistance(pos) >= 24)
       progress = {pos, frame, frame};
     progress.seen = frame;
     if (frame - progress.since < 48) return false;

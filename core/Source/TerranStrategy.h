@@ -47,9 +47,21 @@ private:
   void manageForwardMines(Runtime& rt);
   void manageVultureMapControl(Runtime& rt);
   void microWraiths(Runtime& rt);
+  void manageCombatRepairScvs(Runtime& rt);
+  void microGhosts(Runtime& rt);
+  void microBattlecruisers(Runtime& rt);
+  void manageNukes(Runtime& rt);
 
   std::map<int, int> resumeTriedFrame_;
   std::map<int, int> repairTriedFrame_;
+  std::map<int, int> bunkerLoadFrame_;
+  std::map<int, int> bunkerUnloadFrame_;
+  std::map<int, int> bunkerLastThreatFrame_;
+  struct RememberedThreat { BWAPI::Position pos; int lastSeenFrame; int elev; };
+  std::map<int, RememberedThreat> knownEnemyTanks_;
+  BWAPI::Position activeScanPos_;
+  int activeScanUntilFrame_;
+  int lastHighGroundScanFrame_;
   int lastScanFrame_;
   int lastVesselOrderFrame_;
   int lastVesselSpellFrame_;
@@ -62,5 +74,12 @@ private:
   size_t vulturePatrolIdx_;
   int vultureFlankDir_;
   int lastForwardFortFrame_;
+  int lastCombatRepairFrame_;
+  int lastGhostFrame_;
+  int lastBcFrame_;
+  int lastNukeFrame_;
+  std::map<int, int> matrixTargetFrame_;
+  std::map<int, int> yamatoCastFrame_;
+  std::map<int, int> yamatoTargetFrame_;
 };
 }  // namespace scai

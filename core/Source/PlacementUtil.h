@@ -112,7 +112,118 @@ inline bool isWorkerReserved(const Runtime& rt, int workerId)
   }
   if (rt.militiaWorkerIds_.find(workerId) != rt.militiaWorkerIds_.end()) return true;
   if (rt.forwardScvId_ >= 0 && workerId == rt.forwardScvId_) return true;
+  if (rt.expandBuilderId_ >= 0 && workerId == rt.expandBuilderId_) return true;
+  if (rt.combatRepairScvIds_.find(workerId) != rt.combatRepairScvIds_.end()) return true;
   return false;
+}
+
+// Prevents placing non-depot structures inside any unclaimed candidate expansion's
+// Command Center + addon footprint (with 3-tile perimeter clearance) on the same elevation.
+inline bool overlapsReservedExpansion(const Runtime& rt,
+                                      const BWAPI::TilePosition& ownDepot,
+                                      int x0, int y0, int x1, int y1,
+                                      int fpLevel)
+{
+  const PlayerState& st = rt.bb();
+  for (size_t i = 0; i < st.expansionSites.size(); ++i)
+  {
+    const BWAPI::TilePosition& es = st.expansionSites[i].tile;
+    if (!es.isValid()) continue;
+    if (ownDepot.isValid() && tileDist(es, ownDepot) <= 4.0) continue;
+    const int esElev = BWAPI::Broodwar->getGroundHeight(es.x + 1, es.y + 1) / 2;
+    if (esElev != fpLevel) continue;
+    if (rectsOverlap(es.x - 3, es.y - 3, es.x + 6 + 3, es.y + 3 + 3, x0, y0, x1, y1))
+      return true;
+  }
+  return false;
+}
+
+// Returns true when build tile (tx, ty) lies inside a narrow bridge, ramp, or corridor
+// (<= 5 build tiles wide along any of the 4 cardinal/diagonal axes).
+inline bool isNarrowChokeTile(int tx, int ty, int mw, int mh)
+{
+  if (!isTileFullyWalkable(tx, ty, mw, mh)) return true;
+  static const int kAxes[4][2] = { { 1, 0 }, { 0, 1 }, { 1, 1 }, { 1, -1 } };
+  for (int a = 0; a < 4; ++a)
+  {
+    const int dx = kAxes[a][0];
+    const int dy = kAxes[a][1];
+    int posSpan = 0;
+    for (int s = 1; s <= 4; ++s)
+    {
+      if (!isTileFullyWalkable(tx + dx * s, ty + dy * s, mw, mh)) break;
+      ++posSpan;
+    }
+    int negSpan = 0;
+    for (int s = 1; s <= 4; ++s)
+    {
+      if (!isTileFullyWalkable(tx - dx * s, ty - dy * s, mw, mh)) break;
+      ++negSpan;
+    }
+    if (posSpan < 4 && negSpan < 4 && (posSpan + negSpan + 1) <= 5)
+      return true;
+  }
+  return false;
+}
+
+// Returns true when (tx, ty) is a narrow choke/bridge tile or immediately adjacent (1-tile bridge lip).
+inline bool isChokeOrApproachTile(int tx, int ty, int mw, int mh)
+{
+  if (isNarrowChokeTile(tx, ty, mw, mh)) return true;
+  static const int kDirs[4][2] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } };
+  for (int i = 0; i < 4; ++i)
+  {
+    if (isNarrowChokeTile(tx + kDirs[i][0], ty + kDirs[i][1], mw, mh)) return true;
+  }
+  return false;
+}
+
+// Finds the nearest walkable non-choke open-ground tile center within minR..maxR tiles,
+// optionally biased toward `biasToward`.
+inline BWAPI::Position findNearestOpenTilePos(const BWAPI::Position& from,
+                                              const BWAPI::Position& biasToward,
+                                              int minR,
+                                              int maxR)
+{
+  if (!from.isValid()) return BWAPI::Positions::None;
+  const int mw = BWAPI::Broodwar->mapWidth();
+  const int mh = BWAPI::Broodwar->mapHeight();
+  const int cx = from.x / 32;
+  const int cy = from.y / 32;
+  const int minR2 = minR * minR;
+  const int maxR2 = maxR * maxR;
+  const int step = (maxR <= 9) ? 1 : 2;
+  BWAPI::Position bestPos = BWAPI::Positions::None;
+  double bestScore = -1e18;
+  for (int oy = -maxR; oy <= maxR; oy += step)
+  {
+    for (int ox = -maxR; ox <= maxR; ox += step)
+    {
+      const int r2 = ox * ox + oy * oy;
+      if (r2 < minR2 || r2 > maxR2) continue;
+      const int tx = cx + ox;
+      const int ty = cy + oy;
+      if (tx < 2 || ty < 2 || tx >= mw - 2 || ty >= mh - 2) continue;
+      if (isNarrowChokeTile(tx, ty, mw, mh)) continue;
+      const BWAPI::TilePosition tp(tx, ty);
+      bool hasBldg = false;
+      for (auto& u : BWAPI::Broodwar->getUnitsOnTile(tp))
+      {
+        if (u && u->exists() && (u->getType().isBuilding() || u->getType().isResourceContainer()))
+        {
+          hasBldg = true;
+          break;
+        }
+      }
+      if (hasBldg) continue;
+      const BWAPI::Position pos(tx * 32 + 16, ty * 32 + 16);
+      if (!pos.isValid() || !BWAPI::Broodwar->hasPath(from, pos)) continue;
+      double score = -pos.getDistance(from);
+      if (biasToward.isValid()) score -= pos.getDistance(biasToward) * 0.35;
+      if (score > bestScore) { bestScore = score; bestPos = pos; }
+    }
+  }
+  return bestPos;
 }
 
 struct BaseExitInfo

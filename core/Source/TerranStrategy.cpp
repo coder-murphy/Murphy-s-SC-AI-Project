@@ -13,7 +13,10 @@ namespace scai
 using namespace placement;
 
 TerranStrategy::TerranStrategy()
-  : lastScanFrame_(-100000),
+  : activeScanPos_(BWAPI::Positions::None),
+    activeScanUntilFrame_(0),
+    lastHighGroundScanFrame_(-100000),
+    lastScanFrame_(-100000),
     lastVesselOrderFrame_(-100000),
     lastVesselSpellFrame_(-100000),
     lastMineFrame_(-100000),
@@ -24,7 +27,11 @@ TerranStrategy::TerranStrategy()
     lastVultureWingFrame_(-100000),
     vulturePatrolIdx_(0),
     vultureFlankDir_(1),
-    lastForwardFortFrame_(-100000)
+    lastForwardFortFrame_(-100000),
+    lastCombatRepairFrame_(-100000),
+    lastGhostFrame_(-100000),
+    lastBcFrame_(-100000),
+    lastNukeFrame_(-100000)
 {
 }
 
@@ -32,6 +39,13 @@ void TerranStrategy::reset()
 {
   resumeTriedFrame_.clear();
   repairTriedFrame_.clear();
+  bunkerLoadFrame_.clear();
+  bunkerUnloadFrame_.clear();
+  bunkerLastThreatFrame_.clear();
+  knownEnemyTanks_.clear();
+  activeScanPos_ = BWAPI::Positions::None;
+  activeScanUntilFrame_ = 0;
+  lastHighGroundScanFrame_ = -100000;
   lastScanFrame_ = -100000;
   lastVesselOrderFrame_ = -100000;
   lastVesselSpellFrame_ = -100000;
@@ -44,6 +58,13 @@ void TerranStrategy::reset()
   vulturePatrolIdx_ = 0;
   vultureFlankDir_ = 1;
   lastForwardFortFrame_ = -100000;
+  lastCombatRepairFrame_ = -100000;
+  lastGhostFrame_ = -100000;
+  lastBcFrame_ = -100000;
+  lastNukeFrame_ = -100000;
+  matrixTargetFrame_.clear();
+  yamatoCastFrame_.clear();
+  yamatoTargetFrame_.clear();
 }
 
 int TerranStrategy::countEquivalentUnits(const PlayerState& st, BWAPI::UnitType type, bool includePending) const
@@ -67,6 +88,19 @@ bool TerranStrategy::isSpecialBuildType(BWAPI::UnitType type) const
   return type.isValid() && type.isAddon();
 }
 
+namespace
+{
+bool hasBuildableAddonSlot(BWAPI::Unit u, BWAPI::UnitType addon)
+{
+  if (!u || !u->exists() || !addon.isValid() || !addon.isAddon()) return false;
+  const BWAPI::TilePosition tp = u->getTilePosition();
+  if (!tp.isValid()) return false;
+  const BWAPI::TilePosition addonTile(tp.x + u->getType().tileWidth(),
+                                      tp.y + u->getType().tileHeight() - addon.tileHeight());
+  return addonTile.isValid() && BWAPI::Broodwar->canBuildHere(addonTile, addon);
+}
+}  // namespace
+
 bool TerranStrategy::canBuildSpecial(const Runtime& rt, BWAPI::UnitType type) const
 {
   if (!type.isValid() || !type.isAddon()) return false;
@@ -76,7 +110,8 @@ bool TerranStrategy::canBuildSpecial(const Runtime& rt, BWAPI::UnitType type) co
   if (!parent.isValid() || rt.bb().countDone(parent) <= 0) return false;
   for (auto& u : self->getUnits())
   {
-    if (u && u->exists() && u->getType() == parent && u->isCompleted() && !u->getAddon())
+    if (u && u->exists() && u->getType() == parent && u->isCompleted() &&
+        !u->getAddon() && u->isIdle() && hasBuildableAddonSlot(u, type))
       return true;
   }
   return false;
@@ -98,6 +133,7 @@ bool TerranStrategy::tryBuildSpecial(Runtime& rt, const Demand& d)
     if (!u || !u->exists()) continue;
     if (u->getType() != parent || !u->isCompleted()) continue;
     if (u->getAddon() != nullptr || !u->isIdle()) continue;
+    if (!hasBuildableAddonSlot(u, type)) continue;
     attempted = true;
     if (!rt.allowAction(ApmPriority::Critical)) return false;
     if (u->buildAddon(type))
@@ -157,33 +193,70 @@ BWAPI::TilePosition TerranStrategy::findBuildTile(const Runtime& rt, const BWAPI
     int x1Addon;
     BWAPI::UnitType type;
   };
-  struct ResBox { int x0, y0, x1, y1; double cx, cy; };
+  struct ResBox { int x0, y0, x1, y1; double cx, cy; int elev; bool isForeign; };
+
+  std::vector<BWAPI::TilePosition> otherDepots;
+  for (auto& u : BWAPI::Broodwar->self()->getUnits())
+  {
+    if (!u || !u->exists() || !u->getType().isResourceDepot()) continue;
+    const BWAPI::TilePosition dtp = u->getTilePosition();
+    if (dtp.isValid() && tileDist(dtp, base) > 4.0) otherDepots.push_back(dtp);
+  }
+
+  const PlayerState& st = rt.bb();
+  auto isForeignResource = [&](const BWAPI::TilePosition& rtTile, int rElev) -> bool
+  {
+    const double dBase = tileDist(rtTile, base);
+    if (rElev != baseLevel || dBase > 13.0) return true;
+    for (size_t i = 0; i < otherDepots.size(); ++i)
+    {
+      if (tileDist(rtTile, otherDepots[i]) + 1.5 < dBase) return true;
+    }
+    for (size_t i = 0; i < st.expansionSites.size(); ++i)
+    {
+      const BWAPI::TilePosition& es = st.expansionSites[i].tile;
+      if (!es.isValid() || tileDist(es, base) <= 4.0) continue;
+      if (tileDist(rtTile, es) + 1.5 < dBase) return true;
+    }
+    return false;
+  };
 
   std::vector<ResBox> localRes;
   double msx = 0.0, msy = 0.0;
   int mCount = 0;
-  const PlayerState& st = rt.bb();
   for (size_t i = 0; i < st.mineralSpots.size(); ++i)
   {
     const BWAPI::TilePosition& mt = st.mineralSpots[i].tile;
-    if (!mt.isValid() || tileDist(mt, base) > 14.0) continue;
+    if (!mt.isValid() || tileDist(mt, base) > static_cast<double>(R + 12)) continue;
+    const int rElev = BWAPI::Broodwar->getGroundHeight(mt.x, mt.y) / 2;
+    const bool foreign = isForeignResource(mt, rElev);
     ResBox rb;
     rb.x0 = mt.x; rb.y0 = mt.y; rb.x1 = mt.x + 2; rb.y1 = mt.y + 1;
     rb.cx = mt.x + 1.0; rb.cy = mt.y + 0.5;
+    rb.elev = rElev;
+    rb.isForeign = foreign;
     localRes.push_back(rb);
-    msx += rb.cx;
-    msy += rb.cy;
-    ++mCount;
+    if (!foreign)
+    {
+      msx += rb.cx;
+      msy += rb.cy;
+      ++mCount;
+    }
   }
   const BWAPI::Unitset& geysers = BWAPI::Broodwar->getStaticGeysers();
   for (auto& g : geysers)
   {
-    if (!g || !g->exists()) continue;
-    const BWAPI::TilePosition gt = g->getTilePosition();
-    if (!gt.isValid() || tileDist(gt, base) > 16.0) continue;
+    if (!g) continue;
+    const BWAPI::TilePosition gt = (g->exists() && g->getTilePosition().isValid())
+                                       ? g->getTilePosition()
+                                       : g->getInitialTilePosition();
+    if (!gt.isValid() || tileDist(gt, base) > static_cast<double>(R + 12)) continue;
+    const int gElev = BWAPI::Broodwar->getGroundHeight(gt.x, gt.y) / 2;
     ResBox rb;
     rb.x0 = gt.x; rb.y0 = gt.y; rb.x1 = gt.x + 4; rb.y1 = gt.y + 2;
     rb.cx = gt.x + 2.0; rb.cy = gt.y + 1.0;
+    rb.elev = gElev;
+    rb.isForeign = isForeignResource(gt, gElev);
     localRes.push_back(rb);
   }
 
@@ -439,6 +512,7 @@ BWAPI::TilePosition TerranStrategy::findBuildTile(const Runtime& rt, const BWAPI
 
       const int fpLevel = BWAPI::Broodwar->getGroundHeight(x0, y0) / 2;
       if (tr.sameHeight && fpLevel != baseLevel) continue;
+      if (overlapsReservedExpansion(rt, base, x0, y0, x1Addon, y1, fpLevel)) continue;
 
       if (rectsOverlap(base.x - tr.ccPad, base.y - tr.ccPad,
                        base.x + 4 + 2 + tr.ccPad, base.y + 3 + tr.ccPad,
@@ -509,9 +583,22 @@ BWAPI::TilePosition TerranStrategy::findBuildTile(const Runtime& rt, const BWAPI
 
       const double cx = x0 + w * 0.5;
       const double cy = y0 + h * 0.5;
+      const int foreignPad = (ti < 2) ? 7 : 6;
       for (size_t k = 0; k < localRes.size(); ++k)
       {
         const ResBox& rb = localRes[k];
+        if (rb.isForeign)
+        {
+          if (rb.elev == fpLevel &&
+              rectsOverlap(rb.x0 - foreignPad, rb.y0 - foreignPad,
+                           rb.x1 + foreignPad, rb.y1 + foreignPad,
+                           x0, y0, x1Addon, y1))
+          {
+            bad = true;
+            break;
+          }
+          continue;
+        }
         if (rectsOverlap(rb.x0 - tr.resPad, rb.y0 - tr.resPad,
                          rb.x1 + tr.resPad, rb.y1 + tr.resPad,
                          x0, y0, x1Addon, y1))
@@ -540,6 +627,18 @@ BWAPI::TilePosition TerranStrategy::findBuildTile(const Runtime& rt, const BWAPI
         }
       }
       if (bad) continue;
+
+      if (selfAddonRight > 0)
+      {
+        for (int ay = y0 + 1; ay <= y0 + 2 && !bad; ++ay)
+        {
+          for (int ax = x1; ax < x1 + 2; ++ax)
+          {
+            if (!BWAPI::Broodwar->isBuildable(ax, ay, true)) { bad = true; break; }
+          }
+        }
+        if (bad) continue;
+      }
 
       if (!placementReady(rt, t, type, false)) continue;
       if (!BWAPI::Broodwar->hasPath(basePos, tileToCenter(t, w, h))) continue;
@@ -744,6 +843,8 @@ BWAPI::TilePosition TerranStrategy::findBunkerTile(const Runtime& rt) const
           }
         }
         if (blocksMining) continue;
+        if (overlapsReservedExpansion(rt, dp, tx, ty, tx + bw, ty + bh, depotElev)) continue;
+        if (isNarrowChokeTile(tx, ty, mw, mh) || isNarrowChokeTile(tx + 1, ty, mw, mh)) continue;
 
         // Pass-through safety: keep at least one 2x2 walkable passage adjacent to the Bunker.
         auto sideOpen = [&](int sx0, int sy0, int sx1, int sy1) -> bool
@@ -763,6 +864,33 @@ BWAPI::TilePosition TerranStrategy::findBunkerTile(const Runtime& rt) const
         if (!placementReady(rt, tp, bType, false)) continue;
         const BWAPI::Position center = tileToCenter(tp, bw, bh);
         if (!BWAPI::Broodwar->hasPath(dpos, center)) continue;
+
+        bool underEnemyFire = false;
+        for (BWAPI::Player e : BWAPI::Broodwar->enemies())
+        {
+          if (!e || e->isDefeated()) continue;
+          for (auto& eu : e->getUnits())
+          {
+            if (!eu || !eu->exists()) continue;
+            const BWAPI::UnitType et = eu->getType();
+            if (et.isWorker() || et.isBeacon() || et.isSpecialBuilding()) continue;
+            if ((et == BWAPI::UnitTypes::Terran_Siege_Tank_Siege_Mode ||
+                 et == BWAPI::UnitTypes::Terran_Siege_Tank_Tank_Mode) &&
+                eu->getDistance(center) <= 14 * 32)
+            {
+              underEnemyFire = true;
+              break;
+            }
+            if ((et.canAttack() || et == BWAPI::UnitTypes::Terran_Bunker) &&
+                eu->getDistance(center) <= 9 * 32)
+            {
+              underEnemyFire = true;
+              break;
+            }
+          }
+          if (underEnemyFire) break;
+        }
+        if (underEnemyFire) continue;
 
         double score = -std::fabs(distToAnchor - 3.2) * 12.0 - distToAnchor * 2.0;
         if (candBfsDist >= 0 && candBfsDist <= anchorDist + 1) score += 22.0;
@@ -943,6 +1071,7 @@ BWAPI::TilePosition TerranStrategy::findTurretTile(const Runtime& rt) const
           if (rd < minResD) minResD = rd;
         }
         if (blocksMining) continue;
+        if (overlapsReservedExpansion(rt, dp, tx, ty, tx + tw, ty + th, dElev)) continue;
 
         const BWAPI::TilePosition tp(tx, ty);
         if (!placementReady(rt, tp, tType, false)) continue;
@@ -986,6 +1115,8 @@ void TerranStrategy::maintainBase(Runtime& rt)
   repairDamagedBuildings(rt);
   manageBunkers(rt);
   manageForwardFortification(rt);
+  manageCombatRepairScvs(rt);
+  manageNukes(rt);
 }
 
 void TerranStrategy::manageForwardFortification(Runtime& rt)
@@ -1034,11 +1165,26 @@ void TerranStrategy::manageForwardFortification(Runtime& rt)
     }
   }
 
-  // Clear forward anchor when retreating, defending, or before the push is substantial.
-  if (b.mode == "defend" || frame < rt.elasticRetreatUntilFrame_ ||
-      b.ownDepotPos.size() < 2 || b.armySupply < 24.0 || rt.strikeSquadIds_.size() < 6)
+  // Clear forward anchor when not actively attacking with a large corps.
+  if (b.mode != "attack" || frame < rt.elasticRetreatUntilFrame_ ||
+      b.ownDepotPos.size() < 2 || b.workers < 36 || b.mineralWorkers < 22 ||
+      b.armySupply < 50.0 || rt.lastStrikeSupply_ < 40.0 || rt.strikeSquadIds_.size() < 14)
   {
     rt.forwardAnchorPos_ = BWAPI::Positions::None;
+    if (rt.forwardScvId_ >= 0)
+    {
+      BWAPI::Unit fscv = BWAPI::Broodwar->getUnit(rt.forwardScvId_);
+      const BWAPI::Position homeRef = rt.homeGuardPos_.isValid()
+          ? rt.homeGuardPos_
+          : (b.selfBase.isValid() ? baseCenter(b.selfBase) : BWAPI::Positions::None);
+      if (fscv && fscv->exists() && !fscv->isConstructing() && homeRef.isValid() &&
+          b.selfBase.isValid() && fscv->getDistance(baseCenter(b.selfBase)) > 12 * 32)
+      {
+        if (rt.allowAction(ApmPriority::Standard) && fscv->move(homeRef))
+          rt.commitAction();
+      }
+      rt.forwardScvId_ = -1;
+    }
     return;
   }
 
@@ -1264,6 +1410,8 @@ void TerranStrategy::manageForwardFortification(Runtime& rt)
         }
         if (tooClose) continue;
         if (!placementReady(rt, tp, tType, false)) continue;
+        const int tElev = BWAPI::Broodwar->getGroundHeight(tx, ty) / 2;
+        if (overlapsReservedExpansion(rt, BWAPI::TilePositions::None, tx, ty, tx + 2, ty + 2, tElev)) continue;
         if (!BWAPI::Broodwar->hasPath(scv->getPosition(), tc)) continue;
         double score = -std::fabs(dAnchor - 4.8 * 32.0) * 0.2;
         for (size_t k = 0; k < strikeSiegedPos.size(); ++k)
@@ -1315,6 +1463,7 @@ void TerranStrategy::manageForwardFortification(Runtime& rt)
         if (!placementReady(rt, tp, bType, false)) continue;
         if (!BWAPI::Broodwar->hasPath(scv->getPosition(), tc)) continue;
         const int elev = BWAPI::Broodwar->getGroundHeight(tx, ty) / 2;
+        if (overlapsReservedExpansion(rt, BWAPI::TilePositions::None, tx, ty, tx + bw, ty + bh, elev)) continue;
         const double score = static_cast<double>(elev) * 18.0 - std::fabs(dAnchor - 4.0 * 32.0) * 0.25;
         if (score > bestBunkerScore) { bestBunkerScore = score; bestTile = tp; }
       }
@@ -1361,11 +1510,13 @@ void TerranStrategy::manageBunkers(Runtime& rt)
   BWAPI::Player self = BWAPI::Broodwar->self();
   if (!self) return;
   const PlayerState& b = rt.bb();
+  const int frame = BWAPI::Broodwar->getFrameCount();
 
   for (auto& u : self->getUnits())
   {
     if (!u || !u->exists() || !u->isCompleted() || u->getType() != BWAPI::UnitTypes::Terran_Bunker)
       continue;
+    const int bid = u->getID();
     const BWAPI::Position bp = u->getPosition();
     bool enemyNear = false;
     bool enemyGroundNear = false;
@@ -1380,15 +1531,31 @@ void TerranStrategy::manageBunkers(Runtime& rt)
         if (d <= 18 * 32 && !eu->getType().isFlyer()) enemyGroundNear = true;
       }
     }
+    if (enemyNear) bunkerLastThreatFrame_[bid] = frame;
+    const std::map<int, int>::const_iterator thrIt = bunkerLastThreatFrame_.find(bid);
+    const bool threatActive = enemyNear || (thrIt != bunkerLastThreatFrame_.end() && (frame - thrIt->second) < 360);
 
     const bool isFrontBunker = (b.ownDepotPos.size() < 2) ||
                                !rt.homeGuardPos_.isValid() ||
                                (u->getDistance(rt.homeGuardPos_) <= 18 * 32) ||
                                (rt.forwardAnchorPos_.isValid() && u->getDistance(rt.forwardAnchorPos_) <= 14 * 32);
-    const int desiredGarrison = enemyNear ? 4 : ((b.mode == "attack") ? (isFrontBunker ? 2 : 0) : (isFrontBunker ? 2 : 1));
+    const int desiredGarrison = threatActive ? 4 : ((b.mode == "attack") ? (isFrontBunker ? 2 : 0) : (isFrontBunker ? 2 : 1));
     const int loadedCount = static_cast<int>(u->getLoadedUnits().size());
 
-    if (loadedCount < desiredGarrison && u->getSpaceRemaining() > 0)
+    int inboundCount = 0;
+    for (auto& f : self->getUnits())
+    {
+      if (!f || !f->exists() || !f->isCompleted() || f->isLoaded()) continue;
+      const BWAPI::UnitType ft = f->getType();
+      if (ft != BWAPI::UnitTypes::Terran_Marine && ft != BWAPI::UnitTypes::Terran_Firebat) continue;
+      const BWAPI::Order ord = f->getOrder();
+      if (ord == BWAPI::Orders::EnterTransport && f->getOrderTarget() == u)
+        ++inboundCount;
+    }
+
+    const std::map<int, int>::const_iterator loadIt = bunkerLoadFrame_.find(bid);
+    const bool loadCooldown = (!enemyNear && loadIt != bunkerLoadFrame_.end() && (frame - loadIt->second) < 48);
+    if (!loadCooldown && (loadedCount + inboundCount) < desiredGarrison && u->getSpaceRemaining() > 0)
     {
       BWAPI::Unit bestUnit = nullptr;
       int bestDist = 0x7fffffff;
@@ -1399,8 +1566,10 @@ void TerranStrategy::manageBunkers(Runtime& rt)
         const bool isMarine = (ft == BWAPI::UnitTypes::Terran_Marine);
         const bool isFirebat = (ft == BWAPI::UnitTypes::Terran_Firebat && b.enemyHasZerg && enemyGroundNear);
         if (!isMarine && !isFirebat) continue;
+        const BWAPI::Order ord = f->getOrder();
+        if (ord == BWAPI::Orders::EnterTransport) continue;
         if (rt.strikeSquadIds_.find(f->getID()) != rt.strikeSquadIds_.end() &&
-            b.mode != "defend" && !enemyNear)
+            b.mode != "defend" && !threatActive)
           continue;
         const int d = f->getDistance(bp);
         if (d > 18 * 32 || d >= bestDist) continue;
@@ -1411,19 +1580,30 @@ void TerranStrategy::manageBunkers(Runtime& rt)
       if (bestUnit && rt.allowAction(ApmPriority::Standard) && u->load(bestUnit))
       {
         rt.commitAction();
+        bunkerLoadFrame_[bid] = frame;
+        bunkerUnloadFrame_[bid] = frame + 144;
         rt.recordEvent("cmd: bunker load " + bestUnit->getType().getName());
       }
     }
-    else if (!enemyNear && loadedCount > desiredGarrison && rt.allowAction(ApmPriority::Standard))
+    else if (!threatActive && loadedCount > desiredGarrison)
     {
-      const BWAPI::Unitset loaded = u->getLoadedUnits();
-      for (auto& lu : loaded)
+      const std::map<int, int>::const_iterator unloadIt = bunkerUnloadFrame_.find(bid);
+      if (unloadIt == bunkerUnloadFrame_.end() || (frame - unloadIt->second) >= 96)
       {
-        if (lu && lu->exists() && u->unload(lu))
+        if (rt.allowAction(ApmPriority::Standard))
         {
-          rt.commitAction();
-          rt.recordEvent("cmd: bunker unload extra defender for mobile army");
-          break;
+          const BWAPI::Unitset loaded = u->getLoadedUnits();
+          for (auto& lu : loaded)
+          {
+            if (lu && lu->exists() && u->unload(lu))
+            {
+              rt.commitAction();
+              bunkerUnloadFrame_[bid] = frame;
+              bunkerLoadFrame_[bid] = frame + 132;
+              rt.recordEvent("cmd: bunker unload extra defender for mobile army");
+              break;
+            }
+          }
         }
       }
     }
@@ -1440,8 +1620,35 @@ void TerranStrategy::resumeAbandonedBuildings(Runtime& rt)
   {
     BWAPI::Unit b = list[i];
     if (!b || !b->exists() || b->isCompleted()) continue;
+    if (b->isUnderAttack()) continue;
     BWAPI::Unit bu = b->getBuildUnit();
     if (bu && bu->exists() && bu->isConstructing()) continue;
+    bool enemyNearSite = false;
+    for (BWAPI::Player e : BWAPI::Broodwar->enemies())
+    {
+      if (!e || e->isDefeated()) continue;
+      for (auto& eu : e->getUnits())
+      {
+        if (!eu || !eu->exists()) continue;
+        const BWAPI::UnitType et = eu->getType();
+        if (et.isWorker() || et.isBeacon() || et.isSpecialBuilding()) continue;
+        if ((et == BWAPI::UnitTypes::Terran_Siege_Tank_Siege_Mode ||
+             et == BWAPI::UnitTypes::Terran_Siege_Tank_Tank_Mode) &&
+            eu->getDistance(b) <= 14 * 32)
+        {
+          enemyNearSite = true;
+          break;
+        }
+        if ((et.canAttack() || et == BWAPI::UnitTypes::Terran_Bunker) &&
+            eu->getDistance(b) <= 9 * 32)
+        {
+          enemyNearSite = true;
+          break;
+        }
+      }
+      if (enemyNearSite) break;
+    }
+    if (enemyNearSite) continue;
     const int id = b->getID();
     const std::map<int, int>::iterator it = resumeTriedFrame_.find(id);
     if (it != resumeTriedFrame_.end() && frame - it->second < 120) continue;
@@ -1501,14 +1708,34 @@ void TerranStrategy::repairDamagedBuildings(Runtime& rt)
 
   struct DamagedBldg { BWAPI::Unit u; int prio; };
   std::vector<DamagedBldg> damaged;
+  const PlayerState& bb = rt.bb();
   for (auto& u : self->getUnits())
   {
     if (!u || !u->exists() || !u->isCompleted()) continue;
     const BWAPI::UnitType t = u->getType();
-    if (!t.isBuilding()) continue;
+    const bool isHomeMech =
+        (t == BWAPI::UnitTypes::Terran_Siege_Tank_Tank_Mode ||
+         t == BWAPI::UnitTypes::Terran_Siege_Tank_Siege_Mode ||
+         t == BWAPI::UnitTypes::Terran_Goliath);
+    if (!t.isBuilding() && !isHomeMech) continue;
     const int maxHp = t.maxHitPoints();
     if (maxHp <= 0 || u->getHitPoints() >= maxHp) continue;
     const int hpPct = u->getHitPoints() * 100 / maxHp;
+    if (isHomeMech)
+    {
+      if (hpPct >= 85) continue;
+      bool nearHome = rt.homeGuardPos_.isValid() && u->getDistance(rt.homeGuardPos_) <= 16 * 32;
+      if (!nearHome)
+      {
+        for (size_t di = 0; di < bb.ownDepotPos.size(); ++di)
+        {
+          if (u->getDistance(bb.ownDepotPos[di]) <= 16 * 32) { nearHome = true; break; }
+        }
+      }
+      if (!nearHome) continue;
+      damaged.push_back(DamagedBldg{ u, hpPct - 35 });
+      continue;
+    }
     int prio = hpPct;
     if (t == BWAPI::UnitTypes::Terran_Bunker || t == BWAPI::UnitTypes::Terran_Command_Center ||
         t == BWAPI::UnitTypes::Terran_Missile_Turret)
@@ -1527,6 +1754,8 @@ void TerranStrategy::repairDamagedBuildings(Runtime& rt)
     const bool critical = (t == BWAPI::UnitTypes::Terran_Bunker ||
                            t == BWAPI::UnitTypes::Terran_Command_Center ||
                            t == BWAPI::UnitTypes::Terran_Missile_Turret ||
+                           t == BWAPI::UnitTypes::Terran_Siege_Tank_Tank_Mode ||
+                           t == BWAPI::UnitTypes::Terran_Siege_Tank_Siege_Mode ||
                            b->getHitPoints() * 100 < maxHp * 50);
     const int desired = critical ? 2 : 1;
     if (repairersOn[b->getID()] >= desired) continue;
@@ -1573,21 +1802,95 @@ void TerranStrategy::microSpecialUnits(Runtime& rt)
   const bool hasStim = self->hasResearched(BWAPI::TechTypes::Stim_Packs);
   const bool hasSiege = self->hasResearched(BWAPI::TechTypes::Tank_Siege_Mode);
 
-  // 1) Auto Comsat Station Scanner Sweep against undetected cloaked / burrowed threats.
   const int frame = BWAPI::Broodwar->getFrameCount();
-  if (frame - lastScanFrame_ >= 96)
+  const int mapW = BWAPI::Broodwar->mapWidth();
+  const int mapH = BWAPI::Broodwar->mapHeight();
+
+  // Track & prune remembered enemy Siege Tanks / static defenses for high-ground counter-battery.
+  for (BWAPI::Player e : BWAPI::Broodwar->enemies())
   {
-    BWAPI::Unit readyComsat = nullptr;
-    for (auto& u : self->getUnits())
+    if (!e || e->isDefeated()) continue;
+    for (auto& eu : e->getUnits())
     {
-      if (u && u->exists() && u->isCompleted() &&
-          u->getType() == BWAPI::UnitTypes::Terran_Comsat_Station && u->getEnergy() >= 50)
+      if (!eu || !eu->exists()) continue;
+      const BWAPI::UnitType et = eu->getType();
+      if (et != BWAPI::UnitTypes::Terran_Siege_Tank_Siege_Mode &&
+          et != BWAPI::UnitTypes::Terran_Siege_Tank_Tank_Mode &&
+          et != BWAPI::UnitTypes::Terran_Bunker &&
+          et != BWAPI::UnitTypes::Protoss_Photon_Cannon &&
+          et != BWAPI::UnitTypes::Zerg_Sunken_Colony &&
+          et != BWAPI::UnitTypes::Zerg_Lurker)
+        continue;
+      const BWAPI::Position ep = eu->getPosition();
+      if (!ep.isValid()) continue;
+      const int tx = std::max(0, std::min(mapW - 1, ep.x / 32));
+      const int ty = std::max(0, std::min(mapH - 1, ep.y / 32));
+      const int elev = BWAPI::Broodwar->getGroundHeight(tx, ty) / 2;
+      knownEnemyTanks_[eu->getID()] = RememberedThreat{ ep, frame, elev };
+    }
+  }
+  for (std::map<int, RememberedThreat>::iterator it = knownEnemyTanks_.begin(); it != knownEnemyTanks_.end(); )
+  {
+    if (frame - it->second.lastSeenFrame > 1080)
+    {
+      it = knownEnemyTanks_.erase(it);
+      continue;
+    }
+    const int tx = std::max(0, std::min(mapW - 1, it->second.pos.x / 32));
+    const int ty = std::max(0, std::min(mapH - 1, it->second.pos.y / 32));
+    if (BWAPI::Broodwar->isVisible(tx, ty))
+    {
+      bool stillThere = false;
+      for (BWAPI::Player e : BWAPI::Broodwar->enemies())
       {
-        readyComsat = u;
-        break;
+        if (!e || e->isDefeated()) continue;
+        for (auto& eu : e->getUnits())
+        {
+          if (!eu || !eu->exists()) continue;
+          const BWAPI::UnitType et = eu->getType();
+          if (et != BWAPI::UnitTypes::Terran_Siege_Tank_Siege_Mode &&
+              et != BWAPI::UnitTypes::Terran_Siege_Tank_Tank_Mode &&
+              et != BWAPI::UnitTypes::Terran_Bunker &&
+              et != BWAPI::UnitTypes::Protoss_Photon_Cannon &&
+              et != BWAPI::UnitTypes::Zerg_Sunken_Colony &&
+              et != BWAPI::UnitTypes::Zerg_Lurker)
+            continue;
+          if (eu->getDistance(it->second.pos) <= 3 * 32) { stillThere = true; break; }
+        }
+        if (stillThere) break;
+      }
+      if (!stillThere)
+      {
+        it = knownEnemyTanks_.erase(it);
+        continue;
       }
     }
-    if (readyComsat)
+    ++it;
+  }
+
+  // 1) Auto Comsat Station Scanner Sweep against cloaked threats and high-ground / fogged Siege lines.
+  BWAPI::Unit readyComsat = nullptr;
+  int bestComsatEnergy = 49;
+  int totalReadyScans = 0;
+  for (auto& u : self->getUnits())
+  {
+    if (u && u->exists() && u->isCompleted() &&
+        u->getType() == BWAPI::UnitTypes::Terran_Comsat_Station && u->getEnergy() >= 50)
+    {
+      totalReadyScans += u->getEnergy() / 50;
+      if (u->getEnergy() > bestComsatEnergy)
+      {
+        bestComsatEnergy = u->getEnergy();
+        readyComsat = u;
+      }
+    }
+  }
+  const bool hasReadyComsat = (totalReadyScans >= 1);
+
+  if (readyComsat)
+  {
+    bool didCloakScan = false;
+    if (frame - lastScanFrame_ >= 96)
     {
       BWAPI::Position scanPos = BWAPI::Positions::None;
       for (BWAPI::Player e : BWAPI::Broodwar->enemies())
@@ -1620,8 +1923,251 @@ void TerranStrategy::microSpecialUnits(Runtime& rt)
       {
         rt.commitAction();
         lastScanFrame_ = frame;
+        didCloakScan = true;
         rt.recordEvent("cmd: Scanner_Sweep at (" + std::to_string(scanPos.x / 32) + "," +
                        std::to_string(scanPos.y / 32) + ")");
+      }
+    }
+
+    const int hgCooldown = (totalReadyScans >= 2) ? 144 : 192;
+    if (!didCloakScan && hasSiege && frame - lastHighGroundScanFrame_ >= hgCooldown)
+    {
+      struct MyTankInfo { BWAPI::Position pos; int elev; bool isSieged; };
+      std::vector<MyTankInfo> myTanks;
+      for (auto& fu : self->getUnits())
+      {
+        if (!fu || !fu->exists() || !fu->isCompleted()) continue;
+        const BWAPI::UnitType ft = fu->getType();
+        if (ft != BWAPI::UnitTypes::Terran_Siege_Tank_Tank_Mode &&
+            ft != BWAPI::UnitTypes::Terran_Siege_Tank_Siege_Mode)
+          continue;
+        const BWAPI::Position fp = fu->getPosition();
+        if (!fp.isValid()) continue;
+        const int ftx = std::max(0, std::min(mapW - 1, fp.x / 32));
+        const int fty = std::max(0, std::min(mapH - 1, fp.y / 32));
+        myTanks.push_back(MyTankInfo{ fp, BWAPI::Broodwar->getGroundHeight(ftx, fty) / 2,
+                                      ft == BWAPI::UnitTypes::Terran_Siege_Tank_Siege_Mode });
+      }
+
+      if (!myTanks.empty())
+      {
+        const BWAPI::Position aimPos = (rt.attackSweepValid_ && rt.attackSweep_.isValid())
+                                           ? rt.attackSweep_
+                                           : (b.enemyBase.isValid() ? baseCenter(b.enemyBase) : BWAPI::Positions::None);
+        BWAPI::Position hgScanPos = BWAPI::Positions::None;
+
+        // Trigger A: Remembered fogged / high-ground enemy Tank or defense in Siege range.
+        int bestTrigAScore = -0x7fffffff;
+        for (std::map<int, RememberedThreat>::const_iterator it = knownEnemyTanks_.begin();
+             it != knownEnemyTanks_.end(); ++it)
+        {
+          const BWAPI::Position& ep = it->second.pos;
+          const int etx = std::max(0, std::min(mapW - 1, ep.x / 32));
+          const int ety = std::max(0, std::min(mapH - 1, ep.y / 32));
+          if (BWAPI::Broodwar->isVisible(etx, ety)) continue;
+          bool inRange = false;
+          bool siegedInRange = false;
+          bool higherElev = false;
+          for (size_t ti = 0; ti < myTanks.size(); ++ti)
+          {
+            const int d = myTanks[ti].pos.getDistance(ep);
+            if (d >= 3 * 32 && d <= static_cast<int>(12.5 * 32))
+            {
+              inRange = true;
+              if (myTanks[ti].isSieged) siegedInRange = true;
+              if (it->second.elev > myTanks[ti].elev) higherElev = true;
+            }
+          }
+          if (!inRange) continue;
+          const int score = (siegedInRange ? 200 : 0) + (higherElev ? 160 : 0) - (frame - it->second.lastSeenFrame);
+          if (score > bestTrigAScore)
+          {
+            bestTrigAScore = score;
+            hgScanPos = ep;
+          }
+        }
+
+        // Trigger B: Frontline unit taking blind fire from fog / high ground.
+        if (!hgScanPos.isValid())
+        {
+          BWAPI::Unit victim = nullptr;
+          for (auto& fu : self->getUnits())
+          {
+            if (!fu || !fu->exists() || !fu->isCompleted() || !fu->isUnderAttack()) continue;
+            const BWAPI::UnitType ft = fu->getType();
+            if (ft != BWAPI::UnitTypes::Terran_Siege_Tank_Siege_Mode &&
+                ft != BWAPI::UnitTypes::Terran_Siege_Tank_Tank_Mode &&
+                ft != BWAPI::UnitTypes::Terran_Goliath &&
+                ft != BWAPI::UnitTypes::Terran_Vulture &&
+                ft != BWAPI::UnitTypes::Terran_Marine &&
+                ft != BWAPI::UnitTypes::Terran_Bunker)
+              continue;
+            bool visibleGroundNear = false;
+            for (BWAPI::Player e : BWAPI::Broodwar->enemies())
+            {
+              if (!e || e->isDefeated()) continue;
+              for (auto& eu : e->getUnits())
+              {
+                if (!eu || !eu->exists() || eu->isFlying()) continue;
+                if (fu->getDistance(eu) <= 12 * 32) { visibleGroundNear = true; break; }
+              }
+              if (visibleGroundNear) break;
+            }
+            if (visibleGroundNear) continue;
+            bool tankNearby = false;
+            for (size_t ti = 0; ti < myTanks.size(); ++ti)
+            {
+              if (fu->getDistance(myTanks[ti].pos) <= 13 * 32) { tankNearby = true; break; }
+            }
+            if (tankNearby) { victim = fu; break; }
+          }
+
+          if (victim)
+          {
+            const BWAPI::Position vp = victim->getPosition();
+            const int vtx = std::max(0, std::min(mapW - 1, vp.x / 32));
+            const int vty = std::max(0, std::min(mapH - 1, vp.y / 32));
+            const int victimElev = BWAPI::Broodwar->getGroundHeight(vtx, vty) / 2;
+            double aimDx = 0.0, aimDy = 0.0;
+            if (aimPos.isValid())
+            {
+              const double dx = static_cast<double>(aimPos.x - vp.x);
+              const double dy = static_cast<double>(aimPos.y - vp.y);
+              const double dl = std::sqrt(dx * dx + dy * dy);
+              if (dl > 1.0) { aimDx = dx / dl; aimDy = dy / dl; }
+            }
+            const double dirs[8][2] = {
+              {1.0, 0.0}, {0.707, 0.707}, {0.0, 1.0}, {-0.707, 0.707},
+              {-1.0, 0.0}, {-0.707, -0.707}, {0.0, -1.0}, {0.707, -0.707}
+            };
+            const int radii[3] = { 6 * 32, 8 * 32, 10 * 32 };
+            int bestCandScore = -0x7fffffff;
+            for (int r = 0; r < 3; ++r)
+            {
+              for (int d = 0; d < 8; ++d)
+              {
+                const int cx = vp.x + static_cast<int>(dirs[d][0] * radii[r]);
+                const int cy = vp.y + static_cast<int>(dirs[d][1] * radii[r]);
+                if (cx < 32 || cy < 32 || cx >= mapW * 32 - 32 || cy >= mapH * 32 - 32) continue;
+                const int ctx = cx / 32;
+                const int cty = cy / 32;
+                if (BWAPI::Broodwar->isVisible(ctx, cty)) continue;
+                if (!BWAPI::Broodwar->isWalkable(cx / 8, cy / 8)) continue;
+                const int candElev = BWAPI::Broodwar->getGroundHeight(ctx, cty) / 2;
+                int cScore = (candElev > victimElev) ? 200 : 0;
+                if (aimDx != 0.0 || aimDy != 0.0)
+                  cScore += static_cast<int>((dirs[d][0] * aimDx + dirs[d][1] * aimDy) * 60.0);
+                if (cScore > bestCandScore)
+                {
+                  bestCandScore = cScore;
+                  hgScanPos = BWAPI::Position(cx, cy);
+                }
+              }
+            }
+          }
+        }
+
+        // Trigger C: Proactive high-ground probe ahead of advancing Sieged Tanks.
+        if (!hgScanPos.isValid() && aimPos.isValid() && (totalReadyScans >= 2 || bestComsatEnergy >= 100))
+        {
+          int siegedCount = 0;
+          int frontIdx = -1;
+          double bestFrontDist = 1e18;
+          for (size_t ti = 0; ti < myTanks.size(); ++ti)
+          {
+            if (!myTanks[ti].isSieged) continue;
+            ++siegedCount;
+            const double d = myTanks[ti].pos.getDistance(aimPos);
+            if (d < bestFrontDist) { bestFrontDist = d; frontIdx = static_cast<int>(ti); }
+          }
+          if (siegedCount >= 2 && frontIdx >= 0)
+          {
+            const MyTankInfo& ft = myTanks[static_cast<size_t>(frontIdx)];
+            const double dx = static_cast<double>(aimPos.x - ft.pos.x);
+            const double dy = static_cast<double>(aimPos.y - ft.pos.y);
+            const double dl = std::sqrt(dx * dx + dy * dy);
+            if (dl > 32.0)
+            {
+              const int probeRadii[3] = { 7 * 32, 9 * 32, 10 * 32 };
+              for (int r = 0; r < 3; ++r)
+              {
+                const int cx = ft.pos.x + static_cast<int>((dx / dl) * probeRadii[r]);
+                const int cy = ft.pos.y + static_cast<int>((dy / dl) * probeRadii[r]);
+                if (cx < 32 || cy < 32 || cx >= mapW * 32 - 32 || cy >= mapH * 32 - 32) continue;
+                const int ctx = cx / 32;
+                const int cty = cy / 32;
+                if (BWAPI::Broodwar->isVisible(ctx, cty)) continue;
+                if (!BWAPI::Broodwar->isWalkable(cx / 8, cy / 8)) continue;
+                if ((BWAPI::Broodwar->getGroundHeight(ctx, cty) / 2) > ft.elev)
+                {
+                  hgScanPos = BWAPI::Position(cx, cy);
+                  break;
+                }
+              }
+            }
+          }
+        }
+
+        // Trigger D: Endgame mop-up sweep scan for hidden/lifted enemy buildings.
+        bool mopUpScan = false;
+        if (!hgScanPos.isValid() && rt.attackSearching_ && totalReadyScans >= 2 &&
+            frame - lastScanFrame_ >= 24 * 10)
+        {
+          std::vector<BWAPI::Position> scanCands;
+          for (size_t i = 0; i < b.allStartLocations.size(); ++i)
+          {
+            const BWAPI::TilePosition& tp = b.allStartLocations[i];
+            if (!tp.isValid()) continue;
+            if (b.selfBase.isValid() && tp.getDistance(b.selfBase) < 12.0) continue;
+            if (b.allyExists && b.allyBase.isValid() && tp.getDistance(b.allyBase) < 12.0) continue;
+            scanCands.push_back(baseCenter(tp));
+          }
+          const int mapPxW = mapW * 32;
+          const int mapPxH = mapH * 32;
+          const int inset = 8 * 32;
+          const int cxs[2] = { std::min(mapPxW - 64, inset), std::max(64, mapPxW - inset) };
+          const int cys[2] = { std::min(mapPxH - 64, inset), std::max(64, mapPxH - inset) };
+          for (int xi = 0; xi < 2; ++xi)
+            for (int yi = 0; yi < 2; ++yi)
+              scanCands.push_back(BWAPI::Position(cxs[xi], cys[yi]));
+          for (size_t i = 0; i < b.mineralSpots.size(); ++i)
+          {
+            const PlayerState::MineralSpot& ms = b.mineralSpots[i];
+            if (!ms.tile.isValid()) continue;
+            if (b.selfBase.isValid() && ms.tile.getDistance(b.selfBase) < 14.0) continue;
+            if (b.allyExists && b.allyBase.isValid() && ms.tile.getDistance(b.allyBase) < 14.0) continue;
+            scanCands.push_back(ms.pos);
+          }
+          for (size_t i = 0; i < scanCands.size(); ++i)
+          {
+            const BWAPI::Position& cp = scanCands[i];
+            if (!cp.isValid()) continue;
+            if (BWAPI::Broodwar->isVisible(cp.x / 32, cp.y / 32)) continue;
+            bool visited = false;
+            for (size_t vi = 0; vi < rt.attackVisited_.size(); ++vi)
+            {
+              if (cp.getDistance(rt.attackVisited_[vi]) <= 6.0 * 32.0) { visited = true; break; }
+            }
+            if (visited) continue;
+            hgScanPos = cp;
+            mopUpScan = true;
+            break;
+          }
+        }
+
+        if (hgScanPos.isValid() && rt.allowAction(ApmPriority::Critical) &&
+            readyComsat->useTech(BWAPI::TechTypes::Scanner_Sweep, hgScanPos))
+        {
+          rt.commitAction();
+          lastScanFrame_ = frame;
+          lastHighGroundScanFrame_ = frame;
+          activeScanPos_ = hgScanPos;
+          activeScanUntilFrame_ = frame + 240;
+          rt.recordEvent(std::string(mopUpScan ? "cmd: Scanner_Sweep mop-up at ("
+                                               : "cmd: Scanner_Sweep high-ground/fog at (") +
+                         std::to_string(hgScanPos.x / 32) + "," +
+                         std::to_string(hgScanPos.y / 32) + ")");
+        }
       }
     }
   }
@@ -1629,15 +2175,14 @@ void TerranStrategy::microSpecialUnits(Runtime& rt)
   // 2) Marine/Firebat Stim Packs, Siege Tank auto siege/unsiege, and Vulture hit-and-run + mines.
   const bool hasMines = self->hasResearched(BWAPI::TechTypes::Spider_Mines);
   const BWAPI::Position homeCenter = b.selfBase.isValid() ? baseCenter(b.selfBase) : BWAPI::Positions::None;
-  const int mapPxW = BWAPI::Broodwar->mapWidth() * 32;
-  const int mapPxH = BWAPI::Broodwar->mapHeight() * 32;
-  const int mapW = BWAPI::Broodwar->mapWidth();
-  const int mapH = BWAPI::Broodwar->mapHeight();
+  const int mapPxW = mapW * 32;
+  const int mapPxH = mapH * 32;
 
   // Precompute defensive line anchors, clearance zones, and Tank leapfrog state.
   struct ClearBox { int x0, y0, x1, y1; };
   std::vector<BWAPI::Position> frontBunkers;
   std::vector<BWAPI::Position> defSiegedPos;
+  std::vector<BWAPI::Position> allSiegedTanks;
   std::vector<ClearBox> factoryClearBoxes;
   std::vector<BWAPI::Position> friendlyRefineries;
   std::vector<BWAPI::Unit> strikeTankList;
@@ -1678,6 +2223,7 @@ void TerranStrategy::microSpecialUnits(Runtime& rt)
       }
       else if (ft == BWAPI::UnitTypes::Terran_Siege_Tank_Siege_Mode && f->isCompleted())
       {
+        allSiegedTanks.push_back(f->getPosition());
         if (rt.strikeSquadIds_.find(f->getID()) == rt.strikeSquadIds_.end())
           defSiegedPos.push_back(f->getPosition());
       }
@@ -1761,6 +2307,7 @@ void TerranStrategy::microSpecialUnits(Runtime& rt)
     const int tx = up.x / 32;
     const int ty = up.y / 32;
     if (tx < 2 || ty < 2 || tx >= mapW - 2 || ty >= mapH - 2) return false;
+    if (isNarrowChokeTile(tx, ty, mapW, mapH)) return false;
     for (size_t i = 0; i < factoryClearBoxes.size(); ++i)
     {
       const ClearBox& box = factoryClearBoxes[i];
@@ -1809,7 +2356,20 @@ void TerranStrategy::microSpecialUnits(Runtime& rt)
       if (u->isAttackFrame() || u->isStartingAttack()) continue;
       if (u->getOrder() == BWAPI::Orders::PlaceMine) continue;
 
+      bool nearSiegedTank = false;
+      for (size_t i = 0; i < allSiegedTanks.size(); ++i)
+      {
+        if (u->getDistance(allSiegedTanks[i]) <= 13 * 32)
+        {
+          nearSiegedTank = true;
+          break;
+        }
+      }
+      const int scanRange = nearSiegedTank ? (10 * 32) : (8 * 32);
+
       BWAPI::Unit nearest = nullptr;
+      BWAPI::Position bestThreatTank = BWAPI::Positions::None;
+      int bestEnemyTankDist = 0x7fffffff;
       int bestScore = 0x7fffffff;
       for (BWAPI::Player e : BWAPI::Broodwar->enemies())
       {
@@ -1820,23 +2380,66 @@ void TerranStrategy::microSpecialUnits(Runtime& rt)
           const BWAPI::UnitType et = eu->getType();
           if (et.isFlyer() || et.isBeacon() || et.isSpecialBuilding()) continue;
           const int dist = u->getDistance(eu);
-          if (dist > 8 * 32) continue;
-          // Prefer mobile combat/worker targets over static buildings.
-          const int score = dist + (et.isBuilding() ? 160 : 0);
+          if (dist > scanRange) continue;
+
+          int enemyTankDist = 0x7fffffff;
+          BWAPI::Position enemyThreatTank = BWAPI::Positions::None;
+          for (size_t i = 0; i < allSiegedTanks.size(); ++i)
+          {
+            const int td = eu->getDistance(allSiegedTanks[i]);
+            if (td < enemyTankDist)
+            {
+              enemyTankDist = td;
+              enemyThreatTank = allSiegedTanks[i];
+            }
+          }
+
+          // Prefer mobile combat/worker targets, prioritizing divers closing on Sieged Tanks.
+          int score = dist + (et.isBuilding() ? 160 : 0);
+          if (!et.isBuilding() &&
+              et != BWAPI::UnitTypes::Terran_Siege_Tank_Siege_Mode &&
+              enemyTankDist <= static_cast<int>(9.5 * 32))
+          {
+            score -= 200;
+            if (enemyTankDist <= static_cast<int>(6.5 * 32)) score -= 120;
+            if (et == BWAPI::UnitTypes::Protoss_Zealot ||
+                et == BWAPI::UnitTypes::Protoss_Dark_Templar ||
+                et == BWAPI::UnitTypes::Protoss_Archon ||
+                et == BWAPI::UnitTypes::Zerg_Zergling ||
+                et == BWAPI::UnitTypes::Zerg_Ultralisk ||
+                et == BWAPI::UnitTypes::Terran_Vulture ||
+                et == BWAPI::UnitTypes::Terran_Firebat)
+            {
+              score -= 100;
+            }
+            else if (et == BWAPI::UnitTypes::Protoss_Dragoon ||
+                     et == BWAPI::UnitTypes::Zerg_Hydralisk ||
+                     et == BWAPI::UnitTypes::Zerg_Lurker)
+            {
+              score -= 50;
+            }
+          }
           if (score < bestScore)
           {
             bestScore = score;
             nearest = eu;
+            bestThreatTank = enemyThreatTank;
+            bestEnemyTankDist = enemyTankDist;
           }
         }
       }
       if (!nearest) continue;
 
-      // Forward Spider Mine deployment (safe spacing away from friendly non-Vulture units/buildings).
-      if (hasMines && u->getSpiderMineCount() > 0 && frame - lastMineFrame_ >= 8)
+      const bool screeningTankDiver = bestThreatTank.isValid() &&
+                                      bestEnemyTankDist <= static_cast<int>(9.5 * 32);
+
+      // Forward Spider Mine deployment (safe spacing away from friendly Tanks and units).
+      const int mineCooldown = screeningTankDiver ? 5 : 8;
+      if (hasMines && u->getSpiderMineCount() > 0 && frame - lastMineFrame_ >= mineCooldown)
       {
         const int dist = u->getDistance(nearest);
-        if (dist >= static_cast<int>(2.0 * 32) && dist <= static_cast<int>(8.5 * 32))
+        const int minDropDist = screeningTankDiver ? static_cast<int>(1.75 * 32) : static_cast<int>(2.0 * 32);
+        if (dist >= minDropDist && dist <= static_cast<int>(8.5 * 32))
         {
           const BWAPI::Position minePos = u->getPosition();
           bool safe = true;
@@ -1850,7 +2453,12 @@ void TerranStrategy::microSpecialUnits(Runtime& rt)
               continue;
             }
             if (ft == BWAPI::UnitTypes::Terran_Vulture || ft.isFlyer()) continue;
-            const int minClear = ft.isBuilding() ? static_cast<int>(2.0 * 32) : static_cast<int>(2.5 * 32);
+            int minClear = static_cast<int>(2.5 * 32);
+            if (ft == BWAPI::UnitTypes::Terran_Siege_Tank_Siege_Mode ||
+                ft == BWAPI::UnitTypes::Terran_Siege_Tank_Tank_Mode)
+              minClear = static_cast<int>(3.25 * 32);
+            else if (ft.isBuilding())
+              minClear = static_cast<int>(2.0 * 32);
             if (f->getDistance(minePos) < minClear) { safe = false; break; }
           }
           if (safe && rt.allowAction(ApmPriority::Critical) &&
@@ -1865,9 +2473,9 @@ void TerranStrategy::microSpecialUnits(Runtime& rt)
         }
       }
 
-      // Hit-and-run kiting: snap-fire when ready, kite away (blended toward home/Tanks) on cooldown.
+      // Hit-and-run kiting: intercept Tank divers, snap-fire when ready, weave laterally in front of Tanks.
       const int cd = u->getGroundWeaponCooldown();
-      if (cd == 0)
+      if (cd == 0 || (screeningTankDiver && u->getDistance(nearest) > static_cast<int>(5.5 * 32)))
       {
         if (u->getOrderTarget() != nearest || u->getOrder() != BWAPI::Orders::AttackUnit)
         {
@@ -1885,26 +2493,80 @@ void TerranStrategy::microSpecialUnits(Runtime& rt)
         if (al > 1.0) { ax /= al; ay /= al; }
         else { ax = 1.0; ay = 0.0; }
 
-        double vx = ax;
-        double vy = ay;
-        if (homeCenter.isValid())
+        BWAPI::Position kitePos = BWAPI::Positions::None;
+        if (screeningTankDiver)
         {
-          double hx = static_cast<double>(homeCenter.x - up.x);
-          double hy = static_cast<double>(homeCenter.y - up.y);
-          const double hl = std::sqrt(hx * hx + hy * hy);
-          if (hl > 1.0)
+          double ex = static_cast<double>(ep.x - bestThreatTank.x);
+          double ey = static_cast<double>(ep.y - bestThreatTank.y);
+          const double el = std::sqrt(ex * ex + ey * ey);
+          if (el > 1.0) { ex /= el; ey /= el; }
+          else { ex = -ax; ey = -ay; }
+
+          const double cross = ex * static_cast<double>(up.y - bestThreatTank.y) -
+                               ey * static_cast<double>(up.x - bestThreatTank.x);
+          const double prefSide = (std::fabs(cross) > 24.0)
+                                    ? (cross > 0.0 ? 1.0 : -1.0)
+                                    : (((u->getID() & 1) != 0) ? 1.0 : -1.0);
+
+          double ox = static_cast<double>(up.x - bestThreatTank.x);
+          double oy = static_cast<double>(up.y - bestThreatTank.y);
+          const double ol = std::sqrt(ox * ox + oy * oy);
+          if (ol > 1.0) { ox /= ol; oy /= ol; }
+          else { ox = ex; oy = ey; }
+
+          const bool holdFront = (up.getDistance(bestThreatTank) < static_cast<int>(4.0 * 32) &&
+                                  up.getDistance(ep) >= static_cast<int>(2.75 * 32));
+
+          auto makeEntanglePos = [&](double side) -> BWAPI::Position
           {
-            hx /= hl;
-            hy /= hl;
-            vx = ax * 0.75 + hx * 0.25;
-            vy = ay * 0.75 + hy * 0.25;
+            const double tx = -ey * side;
+            const double ty = ex * side;
+            double vx = holdFront ? (ax * 0.40 + tx * 0.45 + ox * 0.15) : (ax * 0.55 + tx * 0.45);
+            double vy = holdFront ? (ay * 0.40 + ty * 0.45 + oy * 0.15) : (ay * 0.55 + ty * 0.45);
             const double vl = std::sqrt(vx * vx + vy * vy);
             if (vl > 1.0) { vx /= vl; vy /= vl; }
+            else { vx = ax; vy = ay; }
+            const int kx = std::max(64, std::min(mapPxW - 64, up.x + static_cast<int>(vx * (3.25 * 32.0))));
+            const int ky = std::max(64, std::min(mapPxH - 64, up.y + static_cast<int>(vy * (3.25 * 32.0))));
+            return BWAPI::Position(kx, ky);
+          };
+
+          const BWAPI::Position c1 = makeEntanglePos(prefSide);
+          const BWAPI::Position c2 = makeEntanglePos(-prefSide);
+          if (c1.isValid() && BWAPI::Broodwar->isWalkable(c1.x / 8, c1.y / 8))
+            kitePos = c1;
+          else if (c2.isValid() && BWAPI::Broodwar->isWalkable(c2.x / 8, c2.y / 8))
+            kitePos = c2;
+          else
+          {
+            const int kx = std::max(64, std::min(mapPxW - 64, up.x + static_cast<int>(ax * (3.25 * 32.0))));
+            const int ky = std::max(64, std::min(mapPxH - 64, up.y + static_cast<int>(ay * (3.25 * 32.0))));
+            kitePos = BWAPI::Position(kx, ky);
           }
         }
-        const int kx = std::max(64, std::min(mapPxW - 64, up.x + static_cast<int>(vx * (3.5 * 32.0))));
-        const int ky = std::max(64, std::min(mapPxH - 64, up.y + static_cast<int>(vy * (3.5 * 32.0))));
-        const BWAPI::Position kitePos(kx, ky);
+        else
+        {
+          double vx = ax;
+          double vy = ay;
+          if (homeCenter.isValid())
+          {
+            double hx = static_cast<double>(homeCenter.x - up.x);
+            double hy = static_cast<double>(homeCenter.y - up.y);
+            const double hl = std::sqrt(hx * hx + hy * hy);
+            if (hl > 1.0)
+            {
+              hx /= hl;
+              hy /= hl;
+              vx = ax * 0.75 + hx * 0.25;
+              vy = ay * 0.75 + hy * 0.25;
+              const double vl = std::sqrt(vx * vx + vy * vy);
+              if (vl > 1.0) { vx /= vl; vy /= vl; }
+            }
+          }
+          const int kx = std::max(64, std::min(mapPxW - 64, up.x + static_cast<int>(vx * (3.5 * 32.0))));
+          const int ky = std::max(64, std::min(mapPxH - 64, up.y + static_cast<int>(vy * (3.5 * 32.0))));
+          kitePos = BWAPI::Position(kx, ky);
+        }
         if (kitePos.isValid() && rt.allowAction(ApmPriority::Micro) && u->move(kitePos))
           rt.commitAction();
       }
@@ -1927,6 +2589,7 @@ void TerranStrategy::microSpecialUnits(Runtime& rt)
     {
       double minGd = 1e18;
       bool hasMidGround = false;
+      int midGroundCount = 0;
       for (BWAPI::Player e : BWAPI::Broodwar->enemies())
       {
         if (!e || e->isDefeated()) continue;
@@ -1937,26 +2600,81 @@ void TerranStrategy::microSpecialUnits(Runtime& rt)
           if (et.isFlyer() || et.isBeacon() || et.isSpecialBuilding()) continue;
           const double d = static_cast<double>(u->getDistance(eu));
           if (d < minGd) minGd = d;
-          if (d >= 3.5 * 32.0 && d <= 11.5 * 32.0) hasMidGround = true;
+          if (d >= 3.5 * 32.0 && d <= 11.5 * 32.0) { hasMidGround = true; ++midGroundCount; }
         }
       }
       const bool inElasticRetreat = (frame < rt.elasticRetreatUntilFrame_);
       const bool nearDefLine = rt.homeGuardPos_.isValid() && u->getDistance(rt.homeGuardPos_) <= 12 * 32;
       const bool safeToSiege = !inElasticRetreat || nearDefLine || minGd >= 8.0 * 32.0;
-      const bool combatSiege = (safeToSiege && hasMidGround && minGd >= 2.5 * 32.0);
+      const bool onNarrowBridge = isNarrowChokeTile(u->getPosition().x / 32, u->getPosition().y / 32, mapW, mapH);
+      const bool onChokeApproach = isChokeOrApproachTile(u->getPosition().x / 32, u->getPosition().y / 32, mapW, mapH);
+      bool chokeTraffic = false;
+      if (onNarrowBridge)
+      {
+        for (auto& fu : self->getUnits())
+        {
+          if (!fu || !fu->exists() || fu->getID() == u->getID() || fu->isFlying() || fu->isLoaded()) continue;
+          if (!fu->getType().isBuilding() && fu->getDistance(u) <= static_cast<int>(4.5 * 32))
+          {
+            chokeTraffic = true;
+            break;
+          }
+        }
+        if (!chokeTraffic)
+        {
+          for (BWAPI::Player ally : BWAPI::Broodwar->allies())
+          {
+            if (!ally || ally->isObserver() || ally->isDefeated()) continue;
+            for (auto& au : ally->getUnits())
+            {
+              if (au && au->exists() && !au->isFlying() && !au->getType().isBuilding() &&
+                  au->getDistance(u) <= static_cast<int>(4.5 * 32))
+              {
+                chokeTraffic = true;
+                break;
+              }
+            }
+            if (chokeTraffic) break;
+          }
+        }
+      }
+      bool fogHighGroundDuel = false;
+      if (activeScanPos_.isValid() && frame < activeScanUntilFrame_ &&
+          u->getDistance(activeScanPos_) >= static_cast<int>(3.5 * 32) &&
+          u->getDistance(activeScanPos_) <= static_cast<int>(12.5 * 32))
+      {
+        fogHighGroundDuel = true;
+      }
+      else if (hasReadyComsat)
+      {
+        for (std::map<int, RememberedThreat>::const_iterator it = knownEnemyTanks_.begin();
+             it != knownEnemyTanks_.end(); ++it)
+        {
+          if (frame - it->second.lastSeenFrame > 480) continue;
+          const int td = u->getDistance(it->second.pos);
+          if (td >= 4 * 32 && td <= 12 * 32) { fogHighGroundDuel = true; break; }
+        }
+      }
+      if (!fogHighGroundDuel && u->isUnderAttack() && minGd > 12.0 * 32.0)
+        fogHighGroundDuel = true;
+
+      const bool urgentHold = (b.mode == "defend" || midGroundCount >= 4);
+      const bool combatSiege = (safeToSiege &&
+                                ((hasMidGround && minGd >= 2.5 * 32.0) || fogHighGroundDuel) &&
+                                (!onNarrowBridge || !chokeTraffic || urgentHold || fogHighGroundDuel));
       const bool inStrike = (rt.strikeSquadIds_.find(u->getID()) != rt.strikeSquadIds_.end());
       const bool passiveOrGuardOrder = (b.order.kind != "follow" && b.order.kind != "retreat");
       const bool distantDefThreat = (b.order.kind == "defend" && b.order.target != "allyBase" &&
                                      rt.defendAnchor_.isValid() &&
                                      frame < rt.defendAnchorUntilFrame_ &&
                                      u->getDistance(rt.defendAnchor_) > 12.5 * 32.0);
-      const bool wantPreSiege = !combatSiege && !inStrike && passiveOrGuardOrder && !distantDefThreat &&
+      const bool wantPreSiege = !combatSiege && !onChokeApproach && !inStrike && passiveOrGuardOrder && !distantDefThreat &&
                                 safeToSiege && minGd >= 3.0 * 32.0 &&
                                 static_cast<int>(defSiegedPos.size()) < maxPreSiege &&
                                 inFrontDefensivePocket(u) && canPreSiegeHere(u);
       bool wantLeapfrogSiege = false;
       double myAdvDist = 0.0;
-      if (!combatSiege && inStrike && inLeapfrogZone && safeToSiege && minGd >= 3.0 * 32.0 &&
+      if (!combatSiege && !onChokeApproach && inStrike && inLeapfrogZone && safeToSiege && minGd >= 3.0 * 32.0 &&
           advTarget.isValid() && strikeCenter.isValid() && canPreSiegeHere(u))
       {
         myAdvDist = u->getDistance(advTarget);
@@ -1991,6 +2709,7 @@ void TerranStrategy::microSpecialUnits(Runtime& rt)
       double minGd = 1e18;
       bool anyGround13 = false;
       bool hasMidGround = false;
+      int midGroundCount = 0;
       for (BWAPI::Player e : BWAPI::Broodwar->enemies())
       {
         if (!e || e->isDefeated()) continue;
@@ -2002,7 +2721,7 @@ void TerranStrategy::microSpecialUnits(Runtime& rt)
           const double d = static_cast<double>(u->getDistance(eu));
           if (d < minGd) minGd = d;
           if (d <= 13.0 * 32.0) anyGround13 = true;
-          if (d >= 3.0 * 32.0 && d <= 12.5 * 32.0) hasMidGround = true;
+          if (d >= 3.0 * 32.0 && d <= 12.5 * 32.0) { hasMidGround = true; ++midGroundCount; }
         }
       }
       const bool inElasticRetreat = (frame < rt.elasticRetreatUntilFrame_);
@@ -2036,22 +2755,87 @@ void TerranStrategy::microSpecialUnits(Runtime& rt)
                                     u->getDistance(rt.defendAnchor_) > 12.5 * 32.0);
       bool staleDefPos = false;
       if (!inStrike && !tankNeedsToMove && !anyGround13 &&
-          rt.homeGuardPos_.isValid() && u->getDistance(rt.homeGuardPos_) > 14.0 * 32.0)
+          rt.homeGuardPos_.isValid() && u->getDistance(rt.homeGuardPos_) > 9.0 * 32.0)
       {
         staleDefPos = true;
         for (size_t bi = 0; bi < frontBunkers.size(); ++bi)
         {
-          if (u->getDistance(frontBunkers[bi]) <= 8.5 * 32.0)
+          if (u->getDistance(frontBunkers[bi]) <= 6.5 * 32.0)
           {
             staleDefPos = false;
             break;
           }
         }
       }
-      if (((!anyGround13 && (tankNeedsToMove || staleDefPos)) || meleeTrapped || retreatUnsiege) &&
+      const bool onNarrowBridge = isNarrowChokeTile(u->getPosition().x / 32, u->getPosition().y / 32, mapW, mapH);
+      bool chokeTraffic = false;
+      if (onNarrowBridge)
+      {
+        for (auto& fu : self->getUnits())
+        {
+          if (!fu || !fu->exists() || fu->getID() == u->getID() || fu->isFlying() || fu->isLoaded()) continue;
+          if (!fu->getType().isBuilding() && fu->getDistance(u) <= static_cast<int>(4.5 * 32))
+          {
+            chokeTraffic = true;
+            break;
+          }
+        }
+        if (!chokeTraffic)
+        {
+          for (BWAPI::Player ally : BWAPI::Broodwar->allies())
+          {
+            if (!ally || ally->isObserver() || ally->isDefeated()) continue;
+            for (auto& au : ally->getUnits())
+            {
+              if (au && au->exists() && !au->isFlying() && !au->getType().isBuilding() &&
+                  au->getDistance(u) <= static_cast<int>(4.5 * 32))
+              {
+                chokeTraffic = true;
+                break;
+              }
+            }
+            if (chokeTraffic) break;
+          }
+        }
+      }
+      const bool activelyHolding = hasMidGround &&
+          (b.mode == "defend" || midGroundCount >= 3 || u->isAttacking() || u->isStartingAttack());
+      const bool unblockChoke = onNarrowBridge && (!anyGround13 || (chokeTraffic && !activelyHolding));
+      bool holdHighGroundDuel = false;
+      if (!meleeTrapped && !retreatUnsiege && !unblockChoke)
+      {
+        if (activeScanPos_.isValid() && frame < activeScanUntilFrame_ &&
+            u->getDistance(activeScanPos_) <= 13 * 32)
+        {
+          holdHighGroundDuel = true;
+        }
+        else if (u->isUnderAttack() && !anyGround13)
+        {
+          holdHighGroundDuel = true;
+        }
+        else
+        {
+          for (std::map<int, RememberedThreat>::const_iterator it = knownEnemyTanks_.begin();
+               it != knownEnemyTanks_.end(); ++it)
+          {
+            if (frame - it->second.lastSeenFrame > 360) continue;
+            const int td = u->getDistance(it->second.pos);
+            if (td >= static_cast<int>(3.5 * 32) && td <= static_cast<int>(12.5 * 32))
+            {
+              holdHighGroundDuel = true;
+              break;
+            }
+          }
+        }
+      }
+
+      if (((!anyGround13 && !holdHighGroundDuel && (tankNeedsToMove || staleDefPos)) ||
+           meleeTrapped || retreatUnsiege || unblockChoke) &&
           rt.allowAction(ApmPriority::Standard) && u->unsiege())
       {
         rt.commitAction();
+        if (unblockChoke)
+          rt.recordEvent("cmd: unsiege tank blocking bridge/choke");
         for (size_t si = 0; si < siegedStrikeEntries.size(); ++si)
         {
           if (siegedStrikeEntries[si].first == u->getID())
@@ -2059,6 +2843,47 @@ void TerranStrategy::microSpecialUnits(Runtime& rt)
             siegedStrikeEntries.erase(siegedStrikeEntries.begin() + static_cast<long>(si));
             break;
           }
+        }
+      }
+      else if (u->getGroundWeaponCooldown() == 0 && !u->isAttackFrame() && !u->isStartingAttack())
+      {
+        BWAPI::Unit curTarget = u->getOrderTarget();
+        const bool alreadyTargetingTank = curTarget && curTarget->exists() &&
+                                          (curTarget->getType() == BWAPI::UnitTypes::Terran_Siege_Tank_Siege_Mode ||
+                                           curTarget->getType() == BWAPI::UnitTypes::Terran_Siege_Tank_Tank_Mode);
+        if (!alreadyTargetingTank)
+        {
+          const int myTx = std::max(0, std::min(mapW - 1, u->getPosition().x / 32));
+          const int myTy = std::max(0, std::min(mapH - 1, u->getPosition().y / 32));
+          const int myElev = BWAPI::Broodwar->getGroundHeight(myTx, myTy) / 2;
+          BWAPI::Unit bestCounter = nullptr;
+          int bestCounterScore = -0x7fffffff;
+          for (BWAPI::Player e : BWAPI::Broodwar->enemies())
+          {
+            if (!e || e->isDefeated()) continue;
+            for (auto& eu : e->getUnits())
+            {
+              if (!eu || !eu->exists()) continue;
+              const BWAPI::UnitType et = eu->getType();
+              if (et != BWAPI::UnitTypes::Terran_Siege_Tank_Siege_Mode &&
+                  et != BWAPI::UnitTypes::Terran_Siege_Tank_Tank_Mode)
+                continue;
+              const int d = u->getDistance(eu);
+              if (d < 3 * 32 || d > 12 * 32) continue;
+              const int etx = std::max(0, std::min(mapW - 1, eu->getPosition().x / 32));
+              const int ety = std::max(0, std::min(mapH - 1, eu->getPosition().y / 32));
+              const int euElev = BWAPI::Broodwar->getGroundHeight(etx, ety) / 2;
+              const int cScore = (et == BWAPI::UnitTypes::Terran_Siege_Tank_Siege_Mode ? 200 : 100) +
+                                 (euElev > myElev ? 180 : 0) - (d / 4);
+              if (cScore > bestCounterScore)
+              {
+                bestCounterScore = cScore;
+                bestCounter = eu;
+              }
+            }
+          }
+          if (bestCounter && rt.allowAction(ApmPriority::Micro) && u->attack(bestCounter))
+            rt.commitAction();
         }
       }
       continue;
@@ -2143,8 +2968,8 @@ void TerranStrategy::microSpecialUnits(Runtime& rt)
   // 3) Science Vessel escort, detection, EMP Shockwave, Irradiate, and Defensive Matrix micro.
   const bool hasEmp = self->hasResearched(BWAPI::TechTypes::EMP_Shockwave);
   const bool hasIrradiate = self->hasResearched(BWAPI::TechTypes::Irradiate);
-  const bool doVesselMove = (frame - lastVesselOrderFrame_ >= 24);
-  const bool doVesselSpell = (frame - lastVesselSpellFrame_ >= 24);
+  const bool doVesselMove = (frame - lastVesselOrderFrame_ >= 16);
+  const bool doVesselSpell = (frame - lastVesselSpellFrame_ >= 8);
   if (doVesselMove || doVesselSpell)
   {
     BWAPI::Position cloakTarget = BWAPI::Positions::None;
@@ -2159,7 +2984,7 @@ void TerranStrategy::microSpecialUnits(Runtime& rt)
           if (!(eu->isCloaked() || eu->isBurrowed()) || eu->isDetected()) continue;
           const BWAPI::Position ep = eu->getPosition();
           if (!ep.isValid()) continue;
-          if ((b.armyCenterValid && ep.getDistance(b.armyCenter) <= 18.0 * 32.0) ||
+          if ((b.armyCenterValid && ep.getDistance(b.armyCenter) <= 20.0 * 32.0) ||
               (b.selfBase.isValid() && ep.getDistance(baseCenter(b.selfBase)) <= 20.0 * 32.0))
           {
             cloakTarget = ep;
@@ -2171,8 +2996,123 @@ void TerranStrategy::microSpecialUnits(Runtime& rt)
       lastVesselOrderFrame_ = frame;
     }
 
+    BWAPI::Position engagedFrontPos = BWAPI::Positions::None;
+    BWAPI::Position strikeVesselTarget = BWAPI::Positions::None;
+    {
+      std::vector<BWAPI::Position> visibleEnemies;
+      for (BWAPI::Player e : BWAPI::Broodwar->enemies())
+      {
+        if (!e || e->isDefeated()) continue;
+        for (auto& eu : e->getUnits())
+        {
+          if (!eu || !eu->exists()) continue;
+          const BWAPI::UnitType et = eu->getType();
+          if (et.isWorker() || et.isBeacon() || et.isSpecialBuilding()) continue;
+          if (eu->getPosition().isValid()) visibleEnemies.push_back(eu->getPosition());
+        }
+      }
+
+      struct FrontNode { BWAPI::Position pos; double w; };
+      std::vector<FrontNode> engagedNodes;
+      std::vector<FrontNode> strikeNodes;
+      for (size_t si = 0; si < b.combatUnits.size(); ++si)
+      {
+        BWAPI::Unit su = b.combatUnits[si];
+        if (!su || !su->exists() || !su->isCompleted() || su->isLoaded()) continue;
+        const BWAPI::UnitType st = su->getType();
+        if (st == BWAPI::UnitTypes::Terran_Science_Vessel) continue;
+        const BWAPI::Position sp = su->getPosition();
+        if (!sp.isValid()) continue;
+
+        double w = static_cast<double>(std::max(1, st.supplyRequired())) * 0.5;
+        if (st == BWAPI::UnitTypes::Terran_Siege_Tank_Tank_Mode ||
+            st == BWAPI::UnitTypes::Terran_Siege_Tank_Siege_Mode ||
+            st == BWAPI::UnitTypes::Terran_Battlecruiser)
+          w *= 2.5;
+        else if (st == BWAPI::UnitTypes::Terran_Goliath)
+          w *= 1.5;
+
+        if (rt.strikeSquadIds_.find(su->getID()) != rt.strikeSquadIds_.end())
+          strikeNodes.push_back(FrontNode{ sp, w });
+
+        if (st != BWAPI::UnitTypes::Terran_Siege_Tank_Tank_Mode &&
+            st != BWAPI::UnitTypes::Terran_Siege_Tank_Siege_Mode &&
+            st != BWAPI::UnitTypes::Terran_Battlecruiser &&
+            st != BWAPI::UnitTypes::Terran_Goliath &&
+            st != BWAPI::UnitTypes::Terran_Vulture &&
+            st != BWAPI::UnitTypes::Terran_Marine &&
+            st != BWAPI::UnitTypes::Terran_Firebat &&
+            st != BWAPI::UnitTypes::Terran_Valkyrie)
+          continue;
+
+        bool nearEnemy = false;
+        for (size_t ei = 0; ei < visibleEnemies.size(); ++ei)
+        {
+          if (sp.getDistance(visibleEnemies[ei]) <= 12.0 * 32.0) { nearEnemy = true; break; }
+        }
+        if (su->isUnderAttack() || su->isAttacking() || nearEnemy)
+        {
+          const double ew = w * (su->isUnderAttack() ? 1.8 : 1.0);
+          engagedNodes.push_back(FrontNode{ sp, ew });
+        }
+      }
+
+      auto densestPos = [&](const std::vector<FrontNode>& nodes) -> BWAPI::Position
+      {
+        if (nodes.empty()) return BWAPI::Positions::None;
+        size_t bestIdx = 0;
+        double bestDens = -1.0;
+        for (size_t i = 0; i < nodes.size(); ++i)
+        {
+          double d = 0.0;
+          for (size_t j = 0; j < nodes.size(); ++j)
+          {
+            if (nodes[i].pos.getDistance(nodes[j].pos) <= 16.0 * 32.0) d += nodes[j].w;
+          }
+          if (d > bestDens) { bestDens = d; bestIdx = i; }
+        }
+        double sx = 0.0, sy = 0.0, sw = 0.0;
+        for (size_t j = 0; j < nodes.size(); ++j)
+        {
+          if (nodes[bestIdx].pos.getDistance(nodes[j].pos) > 16.0 * 32.0) continue;
+          sx += nodes[j].pos.x * nodes[j].w;
+          sy += nodes[j].pos.y * nodes[j].w;
+          sw += nodes[j].w;
+        }
+        if (sw <= 0.0) return nodes[bestIdx].pos;
+        return BWAPI::Position(static_cast<int>(sx / sw), static_cast<int>(sy / sw));
+      };
+
+      engagedFrontPos = densestPos(engagedNodes);
+      if (engagedFrontPos.isValid() && homeCenter.isValid())
+      {
+        double hx = static_cast<double>(homeCenter.x - engagedFrontPos.x);
+        double hy = static_cast<double>(homeCenter.y - engagedFrontPos.y);
+        const double hl = std::sqrt(hx * hx + hy * hy);
+        if (hl > 32.0)
+        {
+          const int ox = std::max(64, std::min(mapPxW - 64, engagedFrontPos.x + static_cast<int>((hx / hl) * (2.5 * 32.0))));
+          const int oy = std::max(64, std::min(mapPxH - 64, engagedFrontPos.y + static_cast<int>((hy / hl) * (2.5 * 32.0))));
+          engagedFrontPos = BWAPI::Position(ox, oy);
+        }
+      }
+      if (strikeNodes.size() >= 3)
+        strikeVesselTarget = densestPos(strikeNodes);
+    }
+
     const BWAPI::Position baseDesired = cloakTarget.isValid() ? cloakTarget
-                                      : (b.armyCenterValid ? b.armyCenter : BWAPI::Positions::None);
+                                      : (engagedFrontPos.isValid() ? engagedFrontPos
+                                      : (strikeVesselTarget.isValid() ? strikeVesselTarget
+                                      : (b.armyCenterValid ? b.armyCenter
+                                      : (rt.homeGuardPos_.isValid() ? rt.homeGuardPos_ : BWAPI::Positions::None))));
+    int totalVessels = 0;
+    for (auto& fu : self->getUnits())
+    {
+      if (fu && fu->exists() && fu->isCompleted() &&
+          fu->getType() == BWAPI::UnitTypes::Terran_Science_Vessel)
+        ++totalVessels;
+    }
+
     int casts = 0;
     std::set<int> usedTargets;
     int vesselIdx = 0;
@@ -2202,7 +3142,11 @@ void TerranStrategy::microSpecialUnits(Runtime& rt)
         }
       }
 
-      if (doVesselSpell && casts < 2)
+      const BWAPI::Order vord = u->getOrder();
+      const bool castingSpell = (vord == BWAPI::Orders::CastDefensiveMatrix ||
+                                 vord == BWAPI::Orders::CastIrradiate ||
+                                 vord == BWAPI::Orders::CastEMPShockwave);
+      if (doVesselSpell && !castingSpell && casts < 3)
       {
         bool castThisVessel = false;
         if (hasEmp && u->getEnergy() >= 100)
@@ -2219,6 +3163,7 @@ void TerranStrategy::microSpecialUnits(Runtime& rt)
           }
           BWAPI::Position bestEmpPos = BWAPI::Positions::None;
           int bestEmpScore = 0;
+          bool bestHitsMajorCaster = false;
           for (size_t ei = 0; ei < enemyUnits.size(); ++ei)
           {
             BWAPI::Unit eu = enemyUnits[ei];
@@ -2226,21 +3171,40 @@ void TerranStrategy::microSpecialUnits(Runtime& rt)
             const BWAPI::Position ep = eu->getPosition();
             if (!ep.isValid()) continue;
             int score = 0;
+            bool hitsMajorCaster = false;
             for (size_t ej = 0; ej < enemyUnits.size(); ++ej)
             {
               BWAPI::Unit eu2 = enemyUnits[ej];
               if (eu2->getDistance(ep) > 3 * 32) continue;
-              if (eu2->getType().isSpellcaster() && eu2->getEnergy() >= 40)
+              const BWAPI::UnitType et2 = eu2->getType();
+              const bool isEnergyUnit = et2.isSpellcaster() ||
+                                        et2 == BWAPI::UnitTypes::Terran_Battlecruiser ||
+                                        et2 == BWAPI::UnitTypes::Terran_Science_Vessel ||
+                                        et2 == BWAPI::UnitTypes::Terran_Ghost ||
+                                        et2 == BWAPI::UnitTypes::Terran_Medic;
+              if (isEnergyUnit && eu2->getEnergy() >= 40)
+              {
                 score += eu2->getEnergy() * 2;
+                if (eu2->getEnergy() >= 60 &&
+                    (et2 == BWAPI::UnitTypes::Terran_Battlecruiser ||
+                     et2 == BWAPI::UnitTypes::Terran_Science_Vessel ||
+                     et2 == BWAPI::UnitTypes::Protoss_High_Templar ||
+                     et2 == BWAPI::UnitTypes::Protoss_Dark_Archon ||
+                     et2 == BWAPI::UnitTypes::Zerg_Defiler ||
+                     et2 == BWAPI::UnitTypes::Protoss_Arbiter))
+                  hitsMajorCaster = true;
+              }
               score += eu2->getShields();
             }
             if (score > bestEmpScore)
             {
               bestEmpScore = score;
               bestEmpPos = ep;
+              bestHitsMajorCaster = hitsMajorCaster;
             }
           }
-          if (bestEmpPos.isValid() && bestEmpScore >= 160 &&
+          const int empMinScore = bestHitsMajorCaster ? 120 : 160;
+          if (bestEmpPos.isValid() && bestEmpScore >= empMinScore &&
               rt.allowAction(ApmPriority::Critical) &&
               u->useTech(BWAPI::TechTypes::EMP_Shockwave, bestEmpPos))
           {
@@ -2256,38 +3220,73 @@ void TerranStrategy::microSpecialUnits(Runtime& rt)
 
         if (!castThisVessel && hasIrradiate && u->getEnergy() >= 75)
         {
-          BWAPI::Unit bestTarget = nullptr;
-          int bestScore = 0x7fffffff;
+          std::vector<BWAPI::Unit> orgEnemies;
           for (BWAPI::Player e : BWAPI::Broodwar->enemies())
           {
             if (!e || e->isDefeated()) continue;
             for (auto& eu : e->getUnits())
             {
-              if (!eu || !eu->exists() || eu->isIrradiated()) continue;
-              if (usedTargets.find(eu->getID()) != usedTargets.end()) continue;
+              if (!eu || !eu->exists()) continue;
               const BWAPI::UnitType et = eu->getType();
               if (!et.isOrganic() || et.isBuilding()) continue;
-              const int dist = u->getDistance(eu);
-              if (dist > 9 * 32) continue;
-              int score = dist;
-              if (et == BWAPI::UnitTypes::Zerg_Defiler ||
-                  et == BWAPI::UnitTypes::Zerg_Lurker)
-              {
-                score -= 260;
-              }
-              else if (et == BWAPI::UnitTypes::Zerg_Mutalisk ||
-                       et == BWAPI::UnitTypes::Zerg_Guardian ||
-                       et == BWAPI::UnitTypes::Zerg_Devourer ||
-                       et == BWAPI::UnitTypes::Zerg_Ultralisk ||
-                       et == BWAPI::UnitTypes::Protoss_High_Templar)
-              {
-                score -= 200;
-              }
-              if (score < bestScore)
-              {
-                bestScore = score;
-                bestTarget = eu;
-              }
+              if (u->getDistance(eu) <= 12 * 32) orgEnemies.push_back(eu);
+            }
+          }
+
+          BWAPI::Unit bestTarget = nullptr;
+          int bestScore = 0x7fffffff;
+          for (size_t oi = 0; oi < orgEnemies.size(); ++oi)
+          {
+            BWAPI::Unit eu = orgEnemies[oi];
+            if (eu->isIrradiated()) continue;
+            if (usedTargets.find(eu->getID()) != usedTargets.end()) continue;
+            const int dist = u->getDistance(eu);
+            if (dist > static_cast<int>(9.5 * 32)) continue;
+            int adjOrg = 0;
+            for (size_t oj = 0; oj < orgEnemies.size(); ++oj)
+            {
+              if (oi != oj && eu->getDistance(orgEnemies[oj]) <= static_cast<int>(2.5 * 32))
+                ++adjOrg;
+            }
+            const BWAPI::UnitType et = eu->getType();
+            int score = dist;
+            if (et == BWAPI::UnitTypes::Zerg_Defiler ||
+                et == BWAPI::UnitTypes::Zerg_Lurker)
+            {
+              score -= 300;
+            }
+            else if (et == BWAPI::UnitTypes::Zerg_Ultralisk ||
+                     et == BWAPI::UnitTypes::Zerg_Mutalisk ||
+                     et == BWAPI::UnitTypes::Zerg_Guardian ||
+                     et == BWAPI::UnitTypes::Zerg_Devourer ||
+                     et == BWAPI::UnitTypes::Protoss_High_Templar ||
+                     et == BWAPI::UnitTypes::Protoss_Dark_Archon)
+            {
+              score -= 240;
+            }
+            else if (et == BWAPI::UnitTypes::Terran_SCV ||
+                     et == BWAPI::UnitTypes::Zerg_Drone)
+            {
+              score -= 220 + adjOrg * 60;
+            }
+            else if (et == BWAPI::UnitTypes::Terran_Medic ||
+                     et == BWAPI::UnitTypes::Terran_Ghost)
+            {
+              score -= 180 + adjOrg * 45;
+            }
+            else if (et == BWAPI::UnitTypes::Terran_Marine ||
+                     et == BWAPI::UnitTypes::Terran_Firebat)
+            {
+              score -= 130 + adjOrg * 45;
+            }
+            else
+            {
+              score -= adjOrg * 35;
+            }
+            if (score < bestScore)
+            {
+              bestScore = score;
+              bestTarget = eu;
             }
           }
           if (bestTarget && rt.allowAction(ApmPriority::Critical) &&
@@ -2305,25 +3304,76 @@ void TerranStrategy::microSpecialUnits(Runtime& rt)
 
         if (!castThisVessel && u->getEnergy() >= 100)
         {
+          std::vector<BWAPI::Position> enemyCombatPos;
+          for (BWAPI::Player e : BWAPI::Broodwar->enemies())
+          {
+            if (!e || e->isDefeated()) continue;
+            for (auto& eu : e->getUnits())
+            {
+              if (!eu || !eu->exists()) continue;
+              const BWAPI::UnitType et = eu->getType();
+              if (et.isWorker() || et.isBeacon() || et.isSpecialBuilding()) continue;
+              if (!et.canAttack() && et != BWAPI::UnitTypes::Terran_Bunker &&
+                  et != BWAPI::UnitTypes::Zerg_Lurker && et != BWAPI::UnitTypes::Protoss_Reaver)
+                continue;
+              if (eu->getPosition().isValid()) enemyCombatPos.push_back(eu->getPosition());
+            }
+          }
+
           BWAPI::Unit protect = nullptr;
-          int bestDist = 0x7fffffff;
+          int bestMatrixScore = -0x7fffffff;
           for (auto& f : self->getUnits())
           {
             if (!f || !f->exists() || !f->isCompleted()) continue;
-            if (!f->isUnderAttack() || f->isDefenseMatrixed()) continue;
+            if (f->isDefenseMatrixed()) continue;
             if (usedTargets.find(f->getID()) != usedTargets.end()) continue;
+            const auto mit = matrixTargetFrame_.find(f->getID());
+            if (mit != matrixTargetFrame_.end() && frame - mit->second < 72) continue;
             const BWAPI::UnitType ft = f->getType();
-            if (ft != BWAPI::UnitTypes::Terran_Siege_Tank_Tank_Mode &&
-                ft != BWAPI::UnitTypes::Terran_Siege_Tank_Siege_Mode &&
-                ft != BWAPI::UnitTypes::Terran_Medic &&
-                ft != BWAPI::UnitTypes::Terran_Science_Vessel &&
-                ft != BWAPI::UnitTypes::Terran_Goliath)
-              continue;
+            int baseVal = 0;
+            if (ft == BWAPI::UnitTypes::Terran_Battlecruiser) baseVal = 220;
+            else if (ft == BWAPI::UnitTypes::Terran_Siege_Tank_Tank_Mode ||
+                     ft == BWAPI::UnitTypes::Terran_Siege_Tank_Siege_Mode) baseVal = 180;
+            else if (ft == BWAPI::UnitTypes::Terran_Science_Vessel) baseVal = 170;
+            else if (ft == BWAPI::UnitTypes::Terran_Goliath) baseVal = 130;
+            else if (ft == BWAPI::UnitTypes::Terran_Valkyrie) baseVal = 110;
+            else if (ft == BWAPI::UnitTypes::Terran_Vulture) baseVal = 90;
+            else if (ft == BWAPI::UnitTypes::Terran_Medic ||
+                     ft == BWAPI::UnitTypes::Terran_Ghost) baseVal = 80;
+            else continue;
+
             const int dist = u->getDistance(f);
             if (dist > 10 * 32) continue;
-            if (dist < bestDist)
+
+            bool enemyNearby13 = false;
+            bool enemyNearby9 = false;
+            for (size_t ei = 0; ei < enemyCombatPos.size(); ++ei)
             {
-              bestDist = dist;
+              const int ed = f->getDistance(enemyCombatPos[ei]);
+              if (ed <= 13 * 32) enemyNearby13 = true;
+              if (ed <= 9 * 32) { enemyNearby9 = true; break; }
+            }
+
+            const int maxHp = std::max(1, ft.maxHitPoints());
+            const int hpPct = (f->getHitPoints() * 100) / maxHp;
+            if (ft == BWAPI::UnitTypes::Terran_Science_Vessel &&
+                !f->isUnderAttack() && hpPct >= 80)
+              continue;
+
+            const bool qualify = f->isUnderAttack() ||
+                                 (hpPct < 88 && enemyNearby13) ||
+                                 (u->getEnergy() >= 130 && (f->isAttacking() || enemyNearby9) &&
+                                  (ft == BWAPI::UnitTypes::Terran_Battlecruiser ||
+                                   ft == BWAPI::UnitTypes::Terran_Siege_Tank_Siege_Mode ||
+                                   ft == BWAPI::UnitTypes::Terran_Siege_Tank_Tank_Mode ||
+                                   ft == BWAPI::UnitTypes::Terran_Goliath ||
+                                   ft == BWAPI::UnitTypes::Terran_Vulture));
+            if (!qualify) continue;
+
+            const int mScore = baseVal + (f->isUnderAttack() ? 160 : 0) + (hpPct < 65 ? 100 : 0) - (dist / 4);
+            if (mScore > bestMatrixScore)
+            {
+              bestMatrixScore = mScore;
               protect = f;
             }
           }
@@ -2333,6 +3383,7 @@ void TerranStrategy::microSpecialUnits(Runtime& rt)
             rt.commitAction();
             ++casts;
             usedTargets.insert(protect->getID());
+            matrixTargetFrame_[protect->getID()] = frame;
             lastVesselSpellFrame_ = frame;
             rt.recordEvent("cmd: Defensive_Matrix on " + protect->getType().getName());
             continue;
@@ -2340,16 +3391,119 @@ void TerranStrategy::microSpecialUnits(Runtime& rt)
         }
       }
 
-      if (doVesselMove && baseDesired.isValid())
+      if (doVesselMove)
       {
-        const double angle = static_cast<double>(curIdx) * 1.25;
-        const int ox = static_cast<int>(std::cos(angle) * (2.5 * 32.0));
-        const int oy = static_cast<int>(std::sin(angle) * (2.5 * 32.0));
-        const BWAPI::Position spreadPos(std::max(64, std::min(mapPxW - 64, baseDesired.x + ox)),
-                                        std::max(64, std::min(mapPxH - 64, baseDesired.y + oy)));
-        if (spreadPos.isValid() && u->getDistance(spreadPos) > 2 * 32 &&
-            rt.allowAction(ApmPriority::Standard) && u->move(spreadPos))
-          rt.commitAction();
+        BWAPI::Position harassApproach = BWAPI::Positions::None;
+        if (hasIrradiate && !cloakTarget.isValid() && u->getEnergy() >= 85 &&
+            u->getHitPoints() * 100 >= u->getType().maxHitPoints() * 65 &&
+            !u->isUnderAttack())
+        {
+          std::vector<BWAPI::Unit> allOrg;
+          std::vector<BWAPI::Position> aaUnits;
+          for (BWAPI::Player e : BWAPI::Broodwar->enemies())
+          {
+            if (!e || e->isDefeated()) continue;
+            for (auto& eu : e->getUnits())
+            {
+              if (!eu || !eu->exists()) continue;
+              const BWAPI::UnitType et = eu->getType();
+              if (et.isOrganic() && !et.isBuilding()) allOrg.push_back(eu);
+              if (et == BWAPI::UnitTypes::Terran_Goliath ||
+                  et == BWAPI::UnitTypes::Terran_Marine ||
+                  et == BWAPI::UnitTypes::Terran_Valkyrie ||
+                  et == BWAPI::UnitTypes::Terran_Wraith ||
+                  et == BWAPI::UnitTypes::Terran_Missile_Turret ||
+                  et == BWAPI::UnitTypes::Protoss_Dragoon ||
+                  et == BWAPI::UnitTypes::Protoss_Corsair ||
+                  et == BWAPI::UnitTypes::Protoss_Scout ||
+                  et == BWAPI::UnitTypes::Protoss_Photon_Cannon ||
+                  et == BWAPI::UnitTypes::Zerg_Hydralisk ||
+                  et == BWAPI::UnitTypes::Zerg_Mutalisk ||
+                  et == BWAPI::UnitTypes::Zerg_Scourge ||
+                  et == BWAPI::UnitTypes::Zerg_Spore_Colony)
+              {
+                if (eu->getPosition().isValid()) aaUnits.push_back(eu->getPosition());
+              }
+            }
+          }
+
+          BWAPI::Unit bestHarass = nullptr;
+          int bestHarassScore = -0x7fffffff;
+          for (size_t i = 0; i < allOrg.size(); ++i)
+          {
+            BWAPI::Unit eu = allOrg[i];
+            if (eu->isIrradiated()) continue;
+            const int dist = u->getDistance(eu);
+            if (dist <= static_cast<int>(8.5 * 32) || dist > 20 * 32) continue;
+            if (!(totalVessels >= 2 || (baseDesired.isValid() && eu->getDistance(baseDesired) <= 15 * 32)))
+              continue;
+
+            int adjOrg = 0;
+            for (size_t j = 0; j < allOrg.size(); ++j)
+            {
+              if (i != j && eu->getDistance(allOrg[j]) <= static_cast<int>(2.5 * 32)) ++adjOrg;
+            }
+            const BWAPI::UnitType et = eu->getType();
+            const bool isWorkerCluster = ((et == BWAPI::UnitTypes::Terran_SCV || et == BWAPI::UnitTypes::Zerg_Drone) && adjOrg >= 1);
+            const bool isBioCluster = ((et == BWAPI::UnitTypes::Terran_Marine ||
+                                        et == BWAPI::UnitTypes::Terran_Medic ||
+                                        et == BWAPI::UnitTypes::Terran_Firebat ||
+                                        et == BWAPI::UnitTypes::Terran_Ghost) && adjOrg >= 2);
+            const bool isHighVal = (et == BWAPI::UnitTypes::Zerg_Defiler ||
+                                    et == BWAPI::UnitTypes::Zerg_Lurker ||
+                                    et == BWAPI::UnitTypes::Zerg_Ultralisk ||
+                                    et == BWAPI::UnitTypes::Zerg_Mutalisk ||
+                                    et == BWAPI::UnitTypes::Protoss_High_Templar);
+            if (!isWorkerCluster && !isBioCluster && !isHighVal) continue;
+
+            int aaDanger = 0;
+            for (size_t a = 0; a < aaUnits.size(); ++a)
+            {
+              if (eu->getDistance(aaUnits[a]) <= 9 * 32) ++aaDanger;
+            }
+            if (aaDanger > 2) continue;
+
+            const int hScore = (isHighVal ? 260 : (isWorkerCluster ? 220 : 160)) + adjOrg * 55 - (dist / 8) - aaDanger * 40;
+            if (hScore > bestHarassScore)
+            {
+              bestHarassScore = hScore;
+              bestHarass = eu;
+            }
+          }
+
+          if (bestHarass)
+          {
+            const BWAPI::Position ep = bestHarass->getPosition();
+            const BWAPI::Position up = u->getPosition();
+            double vx = static_cast<double>(up.x - ep.x);
+            double vy = static_cast<double>(up.y - ep.y);
+            const double vl = std::sqrt(vx * vx + vy * vy);
+            if (vl > 32.0)
+            {
+              const int hx = std::max(64, std::min(mapPxW - 64, ep.x + static_cast<int>((vx / vl) * (7.5 * 32.0))));
+              const int hy = std::max(64, std::min(mapPxH - 64, ep.y + static_cast<int>((vy / vl) * (7.5 * 32.0))));
+              harassApproach = BWAPI::Position(hx, hy);
+            }
+          }
+        }
+
+        if (harassApproach.isValid())
+        {
+          if (u->getDistance(harassApproach) > 2 * 32 &&
+              rt.allowAction(ApmPriority::Standard) && u->move(harassApproach))
+            rt.commitAction();
+        }
+        else if (baseDesired.isValid())
+        {
+          const double angle = static_cast<double>(curIdx) * 1.25;
+          const int ox = static_cast<int>(std::cos(angle) * (2.5 * 32.0));
+          const int oy = static_cast<int>(std::sin(angle) * (2.5 * 32.0));
+          const BWAPI::Position spreadPos(std::max(64, std::min(mapPxW - 64, baseDesired.x + ox)),
+                                          std::max(64, std::min(mapPxH - 64, baseDesired.y + oy)));
+          if (spreadPos.isValid() && u->getDistance(spreadPos) > 2 * 32 &&
+              rt.allowAction(ApmPriority::Standard) && u->move(spreadPos))
+            rt.commitAction();
+        }
       }
     }
   }
@@ -2360,8 +3514,10 @@ void TerranStrategy::microSpecialUnits(Runtime& rt)
   manageForwardMines(rt);
   manageVultureMapControl(rt);
 
-  // 5) Overlord-sniping Cloaked Wraith wing vs Zerg.
-  if (b.enemyHasZerg) microWraiths(rt);
+  // 5) Cloaked Wraith wing (Overlord snipe vs Zerg, BC/Carrier interception vs T/P), Ghost Lockdown, BC Yamato.
+  microWraiths(rt);
+  microGhosts(rt);
+  microBattlecruisers(rt);
 }
 
 void TerranStrategy::manageBasePerimeterMines(Runtime& rt)
@@ -2654,12 +3810,7 @@ void TerranStrategy::manageVultureMapControl(Runtime& rt)
   }
 
   const int totalVultures = static_cast<int>(allVultures.size());
-  if (b.mode == "defend" && b.armySupply < 14.0)
-  {
-    rt.mapControlVultureIds_.clear();
-    return;
-  }
-  if (totalVultures < 2)
+  if (b.mode == "defend" || (b.mode == "assist" && totalVultures < 6) || totalVultures < 4)
   {
     rt.mapControlVultureIds_.clear();
     return;
@@ -3052,7 +4203,12 @@ void TerranStrategy::manageVultureMapControl(Runtime& rt)
   }
 
   // 4) Coordinated flank-ring navigation (every 18 frames).
-  if (patrol.empty() || frame - lastVultureWingFrame_ < 18) return;
+  if (patrol.empty())
+  {
+    rt.mapControlVultureIds_.clear();
+    return;
+  }
+  if (frame - lastVultureWingFrame_ < 18) return;
   lastVultureWingFrame_ = frame;
   if (vulturePatrolIdx_ >= patrol.size()) vulturePatrolIdx_ = 0;
 
@@ -3117,13 +4273,15 @@ void TerranStrategy::manageVultureMapControl(Runtime& rt)
   struct WingBatch { BWAPI::Position stepGoal; BWAPI::Unitset units; };
   std::vector<WingBatch> batches;
   std::vector<BWAPI::Position> turns;
+  bool anyStalled = false;
   for (size_t i = 0; i < navigators.size(); ++i)
   {
     BWAPI::Unit v = navigators[i];
     BWAPI::Position stepGoal = goal;
+    bool retry = false;
     if (!rt.groundRoute_.direct(v->getPosition(), goal))
     {
-      const bool retry = rt.groundRoute_.stalled(v, frame);
+      retry = rt.groundRoute_.stalled(v, frame);
       const BWAPI::Position prev = (v->getOrder() == BWAPI::Orders::Move)
                                        ? v->getOrderTargetPosition()
                                        : BWAPI::Positions::None;
@@ -3131,8 +4289,14 @@ void TerranStrategy::manageVultureMapControl(Runtime& rt)
       if (stepGoal != goal && std::find(turns.begin(), turns.end(), stepGoal) == turns.end())
         turns.push_back(stepGoal);
     }
+    else if (v->getDistance(goal) > 5 * 32)
+    {
+      retry = rt.groundRoute_.stalled(v, frame);
+    }
+    if (retry) anyStalled = true;
     const int skipRad = (stepGoal != goal) ? 8 : (5 * 32);
-    if (v->getOrder() == BWAPI::Orders::Move &&
+    if (!retry && !v->isIdle() &&
+        v->getOrder() == BWAPI::Orders::Move &&
         v->getOrderTargetPosition().isValid() &&
         v->getOrderTargetPosition().getDistance(stepGoal) <= skipRad)
       continue;
@@ -3146,6 +4310,8 @@ void TerranStrategy::manageVultureMapControl(Runtime& rt)
     }
     batch->units.insert(v);
   }
+  if (anyStalled)
+    vulturePatrolIdx_ = (vulturePatrolIdx_ + 1) % patrol.size();
   for (size_t i = 0; i < batches.size(); ++i)
   {
     if (!rt.allowAction(ApmPriority::Standard)) break;
@@ -3176,6 +4342,7 @@ void TerranStrategy::microWraiths(Runtime& rt)
   std::vector<BWAPI::Unit> scourge;
   std::vector<BWAPI::Unit> antiAir;
   std::vector<BWAPI::Unit> bonusTargets;
+  std::vector<BWAPI::Unit> capitalAir;
   for (BWAPI::Player e : BWAPI::Broodwar->enemies())
   {
     if (!e || e->isDefeated()) continue;
@@ -3196,6 +4363,33 @@ void TerranStrategy::microWraiths(Runtime& rt)
       else if (et == BWAPI::UnitTypes::Zerg_Guardian || et == BWAPI::UnitTypes::Zerg_Drone)
       {
         bonusTargets.push_back(eu);
+      }
+      else if (et == BWAPI::UnitTypes::Terran_Battlecruiser ||
+               et == BWAPI::UnitTypes::Protoss_Carrier ||
+               et == BWAPI::UnitTypes::Protoss_Arbiter ||
+               et == BWAPI::UnitTypes::Terran_Science_Vessel ||
+               et == BWAPI::UnitTypes::Terran_Valkyrie ||
+               et == BWAPI::UnitTypes::Terran_Dropship ||
+               et == BWAPI::UnitTypes::Protoss_Shuttle ||
+               et == BWAPI::UnitTypes::Terran_Wraith)
+      {
+        capitalAir.push_back(eu);
+        if (et == BWAPI::UnitTypes::Terran_Battlecruiser ||
+            et == BWAPI::UnitTypes::Protoss_Carrier ||
+            et == BWAPI::UnitTypes::Terran_Valkyrie ||
+            et == BWAPI::UnitTypes::Terran_Wraith)
+          antiAir.push_back(eu);
+      }
+      else if (et == BWAPI::UnitTypes::Terran_Goliath ||
+               et == BWAPI::UnitTypes::Terran_Marine ||
+               et == BWAPI::UnitTypes::Terran_Missile_Turret ||
+               et == BWAPI::UnitTypes::Protoss_Dragoon ||
+               et == BWAPI::UnitTypes::Protoss_Corsair ||
+               et == BWAPI::UnitTypes::Protoss_Scout ||
+               et == BWAPI::UnitTypes::Protoss_Photon_Cannon ||
+               et == BWAPI::UnitTypes::Protoss_Archon)
+      {
+        antiAir.push_back(eu);
       }
     }
   }
@@ -3299,6 +4493,75 @@ void TerranStrategy::microWraiths(Runtime& rt)
   }
   const BWAPI::Position wingCenter(static_cast<int>(sx / hunters.size()),
                                    static_cast<int>(sy / hunters.size()));
+
+  // Anti-capital-ship mode (TvT Battlecruisers / TvP Carriers / Air threats):
+  // focus-fire lowest-HP enemy capital ships with Cloak, or escort our main army/guard line.
+  if (!b.enemyHasZerg || !capitalAir.empty())
+  {
+    BWAPI::Unit bestAir = nullptr;
+    int bestAirScore = -0x7fffffff;
+    for (size_t i = 0; i < capitalAir.size(); ++i)
+    {
+      BWAPI::Unit eu = capitalAir[i];
+      const BWAPI::UnitType et = eu->getType();
+      const int dWing = wingCenter.getDistance(eu->getPosition());
+      bool nearUs = (dWing <= 22 * 32) || (b.armyCenterValid && eu->getDistance(b.armyCenter) <= 22 * 32);
+      if (!nearUs)
+      {
+        for (size_t k = 0; k < b.ownDepotPos.size(); ++k)
+        {
+          if (eu->getDistance(b.ownDepotPos[k]) <= 22 * 32) { nearUs = true; break; }
+        }
+      }
+      if (!nearUs) continue;
+      int basePrio = 100;
+      if (et == BWAPI::UnitTypes::Terran_Battlecruiser || et == BWAPI::UnitTypes::Protoss_Carrier)
+        basePrio = 400;
+      else if (et == BWAPI::UnitTypes::Terran_Science_Vessel || et == BWAPI::UnitTypes::Protoss_Arbiter)
+        basePrio = 300;
+      else if (et == BWAPI::UnitTypes::Terran_Valkyrie || et == BWAPI::UnitTypes::Terran_Dropship ||
+               et == BWAPI::UnitTypes::Protoss_Shuttle)
+        basePrio = 220;
+      const int maxHp = std::max(1, et.maxHitPoints() + et.maxShields());
+      const int missingPct = 100 - (((eu->getHitPoints() + eu->getShields()) * 100) / maxHp);
+      const int score = basePrio + missingPct * 2 - (dWing / 8);
+      if (score > bestAirScore) { bestAirScore = score; bestAir = eu; }
+    }
+    if (bestAir)
+    {
+      BWAPI::Unitset batch;
+      for (size_t i = 0; i < hunters.size(); ++i)
+      {
+        BWAPI::Unit w = hunters[i];
+        if (w->isAttackFrame() || w->isStartingAttack()) continue;
+        if (w->getOrder() == BWAPI::Orders::AttackUnit && w->getOrderTarget() == bestAir) continue;
+        batch.insert(w);
+      }
+      if (!batch.empty() && rt.allowAction(ApmPriority::Standard) && batch.attack(bestAir))
+      {
+        rt.commitAction();
+        rt.recordEvent("cmd: wraith pack focus " + bestAir->getType().getName() +
+                       " (" + std::to_string(batch.size()) + ")");
+      }
+      return;
+    }
+
+    const BWAPI::Position escort = b.armyCenterValid ? b.armyCenter
+                                 : (rt.homeGuardPos_.isValid() ? rt.homeGuardPos_ : homeCenter);
+    if (escort.isValid())
+    {
+      BWAPI::Unitset batch;
+      for (size_t i = 0; i < hunters.size(); ++i)
+      {
+        if (hunters[i]->getDistance(escort) > 7 * 32 &&
+            hunters[i]->getOrder() != BWAPI::Orders::Move)
+          batch.insert(hunters[i]);
+      }
+      if (!batch.empty() && rt.allowAction(ApmPriority::Standard) && batch.move(escort))
+        rt.commitAction();
+    }
+    if (!b.enemyHasZerg) return;
+  }
 
   // Pick best isolated Overlord to snipe.
   BWAPI::Unit bestOv = nullptr;
@@ -3420,5 +4683,616 @@ void TerranStrategy::microWraiths(Runtime& rt)
   }
   if (!batch.empty() && rt.allowAction(ApmPriority::Standard) && batch.move(wp))
     rt.commitAction();
+}
+
+void TerranStrategy::manageCombatRepairScvs(Runtime& rt)
+{
+  BWAPI::Player self = BWAPI::Broodwar->self();
+  if (!self) return;
+  const int frame = BWAPI::Broodwar->getFrameCount();
+  if (frame - lastCombatRepairFrame_ < 12) return;
+  lastCombatRepairFrame_ = frame;
+
+  const PlayerState& b = rt.bb();
+  auto isMechCore = [](const BWAPI::UnitType& ut) -> bool
+  {
+    return ut == BWAPI::UnitTypes::Terran_Siege_Tank_Tank_Mode ||
+           ut == BWAPI::UnitTypes::Terran_Siege_Tank_Siege_Mode ||
+           ut == BWAPI::UnitTypes::Terran_Goliath ||
+           ut == BWAPI::UnitTypes::Terran_Battlecruiser ||
+           ut == BWAPI::UnitTypes::Terran_Science_Vessel;
+  };
+
+  int mechCount = 0;
+  double sx = 0.0, sy = 0.0;
+  int sc = 0;
+  std::vector<BWAPI::Unit> damagedMech;
+  for (auto& u : self->getUnits())
+  {
+    if (!u || !u->exists() || !u->isCompleted()) continue;
+    const BWAPI::UnitType ut = u->getType();
+    if (!isMechCore(ut)) continue;
+    ++mechCount;
+    if (rt.strikeSquadIds_.find(u->getID()) != rt.strikeSquadIds_.end())
+    {
+      sx += u->getPosition().x;
+      sy += u->getPosition().y;
+      ++sc;
+    }
+    if (u->getHitPoints() * 100 < ut.maxHitPoints() * 88)
+      damagedMech.push_back(u);
+  }
+
+  const BWAPI::Position homeRef = rt.homeGuardPos_.isValid()
+                                      ? rt.homeGuardPos_
+                                      : (b.selfBase.isValid() ? baseCenter(b.selfBase) : BWAPI::Positions::None);
+
+  if (b.mode != "attack" || frame < rt.elasticRetreatUntilFrame_ ||
+      sc < 8 || mechCount < 8 || b.workers < 36 || b.mineralWorkers < 22 ||
+      b.armySupply < 60.0 || rt.lastStrikeSupply_ < 45.0)
+  {
+    if (homeRef.isValid() && b.selfBase.isValid())
+    {
+      const BWAPI::Position selfCenter = baseCenter(b.selfBase);
+      for (int id : rt.combatRepairScvIds_)
+      {
+        BWAPI::Unit scv = BWAPI::Broodwar->getUnit(id);
+        if (scv && scv->exists() && !scv->isConstructing() &&
+            scv->getDistance(selfCenter) > 14 * 32)
+        {
+          if (rt.allowAction(ApmPriority::Standard) && scv->move(homeRef))
+            rt.commitAction();
+        }
+      }
+    }
+    rt.combatRepairScvIds_.clear();
+    return;
+  }
+
+  BWAPI::Position escortAnchor(static_cast<int>(sx / sc), static_cast<int>(sy / sc));
+  if (!escortAnchor.isValid()) return;
+
+  const BWAPI::Position safeHomeRef = homeRef.isValid() ? homeRef : escortAnchor;
+  const size_t forwardUsed = (rt.forwardScvId_ >= 0) ? 1u : 0u;
+  const size_t desiredRepair = (sc >= 12 && b.mineralWorkers >= 26) ? 3u : 2u;
+  const size_t targetCount = (desiredRepair > forwardUsed)
+                                 ? std::min<size_t>(3u - forwardUsed, desiredRepair)
+                                 : 0u;
+
+  // Validate existing combat repair SCVs and pull endangered, solo-transit, or excess ones back.
+  std::vector<BWAPI::Unit> repairSquad;
+  for (std::set<int>::iterator it = rt.combatRepairScvIds_.begin(); it != rt.combatRepairScvIds_.end(); )
+  {
+    BWAPI::Unit scv = BWAPI::Broodwar->getUnit(*it);
+    if (!scv || !scv->exists() || !scv->isCompleted() || !scv->getType().isWorker() ||
+        scv->isConstructing())
+    {
+      it = rt.combatRepairScvIds_.erase(it);
+      continue;
+    }
+    if (repairSquad.size() >= targetCount)
+    {
+      if (safeHomeRef.isValid() && b.selfBase.isValid() &&
+          scv->getDistance(baseCenter(b.selfBase)) > 14 * 32)
+      {
+        if (rt.allowAction(ApmPriority::Standard) && scv->move(safeHomeRef))
+          rt.commitAction();
+      }
+      it = rt.combatRepairScvIds_.erase(it);
+      continue;
+    }
+    bool enemyThreatClose = false;
+    for (auto& ep : BWAPI::Broodwar->enemies())
+    {
+      if (!ep) continue;
+      for (auto& eu : ep->getUnits())
+      {
+        if (!eu || !eu->exists()) continue;
+        const BWAPI::UnitType eut = eu->getType();
+        if (eut.isWorker()) continue;
+        if (!eut.canAttack() && eut != BWAPI::UnitTypes::Terran_Bunker &&
+            eut != BWAPI::UnitTypes::Zerg_Lurker && eut != BWAPI::UnitTypes::Protoss_Reaver)
+          continue;
+        if (eu->getDistance(scv) <= 9 * 32) { enemyThreatClose = true; break; }
+      }
+      if (enemyThreatClose) break;
+    }
+    int friendlyEscorts = 0;
+    if (enemyThreatClose)
+    {
+      for (size_t fi = 0; fi < b.combatUnits.size(); ++fi)
+      {
+        BWAPI::Unit fu = b.combatUnits[fi];
+        if (!fu || !fu->exists() || !fu->isCompleted() || fu->isLoaded()) continue;
+        if (fu->getDistance(scv) <= 10 * 32) ++friendlyEscorts;
+      }
+    }
+    const bool soloInDanger = enemyThreatClose && friendlyEscorts < 2;
+    if ((scv->getHitPoints() < 30 && scv->isUnderAttack()) || soloInDanger)
+    {
+      if (safeHomeRef.isValid() && rt.allowAction(ApmPriority::Critical) && scv->move(safeHomeRef))
+        rt.commitAction();
+      it = rt.combatRepairScvIds_.erase(it);
+      continue;
+    }
+    repairSquad.push_back(scv);
+    ++it;
+  }
+
+  // Only recruit new repair SCVs if escortAnchor is near an own depot or guarded by >= 4 combat units.
+  bool anchorSafeForRecruit = false;
+  for (size_t di = 0; di < b.ownDepotPos.size(); ++di)
+  {
+    if (b.ownDepotPos[di].getDistance(escortAnchor) <= 24.0 * 32.0)
+    {
+      anchorSafeForRecruit = true;
+      break;
+    }
+  }
+  if (!anchorSafeForRecruit)
+  {
+    int anchorGuards = 0;
+    for (size_t fi = 0; fi < b.combatUnits.size(); ++fi)
+    {
+      BWAPI::Unit fu = b.combatUnits[fi];
+      if (!fu || !fu->exists() || !fu->isCompleted() || fu->isLoaded()) continue;
+      if (fu->getDistance(escortAnchor) <= 12 * 32 && ++anchorGuards >= 4)
+      {
+        anchorSafeForRecruit = true;
+        break;
+      }
+    }
+  }
+
+  // Recruit up to targetCount empty-handed non-reserved SCVs.
+  if (anchorSafeForRecruit && rt.combatRepairScvIds_.size() < targetCount)
+  {
+    struct Cand { BWAPI::Unit u; int d; };
+    std::vector<Cand> cands;
+    for (auto& u : self->getUnits())
+    {
+      if (!u || !u->exists() || !u->isCompleted() || !u->getType().isWorker()) continue;
+      if (u->isConstructing() || u->isRepairing() || u->isGatheringGas() || u->isCarryingGas()) continue;
+      if (u->isCarryingMinerals()) continue;
+      if (isWorkerReserved(rt, u->getID())) continue;
+      if (!(u->isIdle() || u->isGatheringMinerals())) continue;
+      if (!u->hasPath(escortAnchor)) continue;
+      cands.push_back(Cand{ u, u->getDistance(escortAnchor) });
+    }
+    std::sort(cands.begin(), cands.end(), [](const Cand& a, const Cand& c) { return a.d < c.d; });
+    for (size_t i = 0; i < cands.size() && rt.combatRepairScvIds_.size() < targetCount; ++i)
+    {
+      rt.combatRepairScvIds_.insert(cands[i].u->getID());
+      repairSquad.push_back(cands[i].u);
+    }
+  }
+  if (repairSquad.empty()) return;
+
+  // Compute staging point 4 tiles behind escortAnchor toward home.
+  const int mwPx = BWAPI::Broodwar->mapWidth() * 32;
+  const int mhPx = BWAPI::Broodwar->mapHeight() * 32;
+  BWAPI::Position stagePos = escortAnchor;
+  if (homeRef.isValid())
+  {
+    const double vx = static_cast<double>(homeRef.x - escortAnchor.x);
+    const double vy = static_cast<double>(homeRef.y - escortAnchor.y);
+    const double vl = std::sqrt(vx * vx + vy * vy);
+    if (vl > 32.0)
+    {
+      stagePos = BWAPI::Position(
+          std::max(64, std::min(mwPx - 64, escortAnchor.x + static_cast<int>((vx / vl) * (4.0 * 32.0)))),
+          std::max(64, std::min(mhPx - 64, escortAnchor.y + static_cast<int>((vy / vl) * (4.0 * 32.0)))));
+    }
+  }
+  if (stagePos.isValid() &&
+      isNarrowChokeTile(stagePos.x / 32, stagePos.y / 32,
+                        BWAPI::Broodwar->mapWidth(), BWAPI::Broodwar->mapHeight()))
+  {
+    const BWAPI::Position openStage = findNearestOpenTilePos(stagePos, homeRef, 2, 8);
+    if (openStage.isValid()) stagePos = openStage;
+  }
+
+  std::vector<BWAPI::Position> turns;
+  for (size_t i = 0; i < repairSquad.size(); ++i)
+  {
+    BWAPI::Unit scv = repairSquad[i];
+    if (scv->isRepairing() && scv->getOrderTarget() && scv->getOrderTarget()->exists() &&
+        scv->getOrderTarget()->getHitPoints() < scv->getOrderTarget()->getType().maxHitPoints())
+      continue;
+
+    BWAPI::Unit bestTarget = nullptr;
+    double bestScore = 1e18;
+    for (size_t k = 0; k < damagedMech.size(); ++k)
+    {
+      BWAPI::Unit mu = damagedMech[k];
+      if (mu->getDistance(escortAnchor) > 16 * 32) continue;
+      if (!scv->hasPath(mu)) continue;
+      const BWAPI::UnitType mt = mu->getType();
+      const double hpRatio = static_cast<double>(mu->getHitPoints()) /
+                             static_cast<double>(std::max(1, mt.maxHitPoints()));
+      double prio = (mt == BWAPI::UnitTypes::Terran_Siege_Tank_Siege_Mode ||
+                     mt == BWAPI::UnitTypes::Terran_Battlecruiser ||
+                     mt == BWAPI::UnitTypes::Terran_Science_Vessel)
+                        ? -160.0
+                        : 0.0;
+      const double score = static_cast<double>(scv->getDistance(mu)) + hpRatio * 200.0 + prio;
+      if (score < bestScore) { bestScore = score; bestTarget = mu; }
+    }
+
+    if (bestTarget)
+    {
+      if (scv->getOrder() == BWAPI::Orders::Repair && scv->getOrderTarget() == bestTarget) continue;
+      if (rt.allowAction(ApmPriority::Standard) && scv->repair(bestTarget))
+        rt.commitAction();
+      continue;
+    }
+
+    if (stagePos.isValid() && scv->getDistance(stagePos) > 4 * 32)
+    {
+      BWAPI::Position stepGoal = stagePos;
+      if (!rt.groundRoute_.direct(scv->getPosition(), stagePos))
+      {
+        const bool retry = rt.groundRoute_.stalled(scv, frame);
+        const BWAPI::Position prev = (scv->getOrder() == BWAPI::Orders::Move)
+                                         ? scv->getOrderTargetPosition()
+                                         : BWAPI::Positions::None;
+        stepGoal = rt.groundRoute_.waypoint(scv->getPosition(), stagePos, turns, prev, retry);
+        if (stepGoal != stagePos && std::find(turns.begin(), turns.end(), stepGoal) == turns.end())
+          turns.push_back(stepGoal);
+      }
+      if (scv->getOrder() == BWAPI::Orders::Move &&
+          scv->getOrderTargetPosition().isValid() &&
+          scv->getOrderTargetPosition().getDistance(stepGoal) <= 3 * 32)
+        continue;
+      if (rt.allowAction(ApmPriority::Standard) && scv->move(stepGoal))
+        rt.commitAction();
+    }
+  }
+}
+
+void TerranStrategy::microGhosts(Runtime& rt)
+{
+  BWAPI::Player self = BWAPI::Broodwar->self();
+  if (!self) return;
+  const int frame = BWAPI::Broodwar->getFrameCount();
+  if (frame - lastGhostFrame_ < 8) return;
+  lastGhostFrame_ = frame;
+
+  const bool hasCloak = self->hasResearched(BWAPI::TechTypes::Personnel_Cloaking);
+  const bool hasLockdown = self->hasResearched(BWAPI::TechTypes::Lockdown);
+  std::set<int> usedLockdownTargets;
+
+  for (auto& u : self->getUnits())
+  {
+    if (!u || !u->exists() || !u->isCompleted() || u->getType() != BWAPI::UnitTypes::Terran_Ghost)
+      continue;
+    if (u->getID() == rt.nukeGhostId_ ||
+        u->getOrder() == BWAPI::Orders::NukePaint ||
+        u->getOrder() == BWAPI::Orders::NukeTrack)
+      continue;
+
+    int nearestEnemy = 0x7fffffff;
+    BWAPI::Unit lockTarget = nullptr;
+    int bestLockScore = 0;
+
+    for (BWAPI::Player e : BWAPI::Broodwar->enemies())
+    {
+      if (!e || e->isDefeated()) continue;
+      for (auto& eu : e->getUnits())
+      {
+        if (!eu || !eu->exists()) continue;
+        const int d = u->getDistance(eu);
+        if (d < nearestEnemy) nearestEnemy = d;
+        if (!hasLockdown || u->getEnergy() < 100 || d > 10 * 32) continue;
+        if (eu->isLockedDown() || eu->isStasised()) continue;
+        if (usedLockdownTargets.find(eu->getID()) != usedLockdownTargets.end()) continue;
+        const BWAPI::UnitType et = eu->getType();
+        if (!et.isMechanical() || et.isBuilding() || et.isWorker()) continue;
+
+        int prio = 0;
+        if (et == BWAPI::UnitTypes::Protoss_Carrier) prio = 1000;
+        else if (et == BWAPI::UnitTypes::Protoss_Arbiter) prio = 950;
+        else if (et == BWAPI::UnitTypes::Terran_Battlecruiser) prio = 920;
+        else if (et == BWAPI::UnitTypes::Protoss_Reaver) prio = 850;
+        else if (et == BWAPI::UnitTypes::Terran_Siege_Tank_Siege_Mode) prio = 800;
+        else if (et == BWAPI::UnitTypes::Terran_Science_Vessel) prio = 750;
+        else if (et == BWAPI::UnitTypes::Protoss_Shuttle || et == BWAPI::UnitTypes::Terran_Dropship) prio = 700;
+        else if (et == BWAPI::UnitTypes::Terran_Siege_Tank_Tank_Mode) prio = 600;
+        else if (et == BWAPI::UnitTypes::Protoss_Dragoon || et == BWAPI::UnitTypes::Terran_Goliath)
+          prio = (u->getEnergy() >= 175) ? 350 : 0;
+
+        if (prio > bestLockScore)
+        {
+          bestLockScore = prio;
+          lockTarget = eu;
+        }
+      }
+    }
+
+    if (hasCloak && !u->isCloaked() && u->getEnergy() >= 30 &&
+        (u->isUnderAttack() || nearestEnemy <= 10 * 32))
+    {
+      if (rt.allowAction(ApmPriority::Critical) && u->cloak())
+        rt.commitAction();
+    }
+    else if (u->isCloaked() && !u->isUnderAttack() && nearestEnemy > 13 * 32)
+    {
+      if (rt.allowAction(ApmPriority::Standard) && u->decloak())
+        rt.commitAction();
+    }
+
+    if (lockTarget && bestLockScore >= 350 &&
+        rt.allowAction(ApmPriority::Critical) &&
+        u->useTech(BWAPI::TechTypes::Lockdown, lockTarget))
+    {
+      rt.commitAction();
+      usedLockdownTargets.insert(lockTarget->getID());
+      rt.recordEvent("cmd: Lockdown " + lockTarget->getType().getName() +
+                     " by Ghost#" + std::to_string(u->getID()));
+    }
+  }
+}
+
+void TerranStrategy::microBattlecruisers(Runtime& rt)
+{
+  BWAPI::Player self = BWAPI::Broodwar->self();
+  if (!self) return;
+  const int frame = BWAPI::Broodwar->getFrameCount();
+  if (frame - lastBcFrame_ < 12) return;
+  lastBcFrame_ = frame;
+
+  const PlayerState& b = rt.bb();
+  const bool hasYamato = self->hasResearched(BWAPI::TechTypes::Yamato_Gun);
+  const BWAPI::Position homeRef = rt.homeGuardPos_.isValid()
+                                      ? rt.homeGuardPos_
+                                      : (b.selfBase.isValid() ? baseCenter(b.selfBase) : BWAPI::Positions::None);
+  const int mapPxW = BWAPI::Broodwar->mapWidth() * 32;
+  const int mapPxH = BWAPI::Broodwar->mapHeight() * 32;
+  std::set<int> usedYamatoTargets;
+
+  for (auto& u : self->getUnits())
+  {
+    if (!u || !u->exists() || !u->isCompleted() ||
+        u->getType() != BWAPI::UnitTypes::Terran_Battlecruiser)
+      continue;
+
+    if (u->getHitPoints() * 100 < u->getType().maxHitPoints() * 35 &&
+        u->isUnderAttack() && homeRef.isValid())
+    {
+      const BWAPI::Position up = u->getPosition();
+      const double vx = static_cast<double>(homeRef.x - up.x);
+      const double vy = static_cast<double>(homeRef.y - up.y);
+      const double vl = std::sqrt(vx * vx + vy * vy);
+      if (vl > 32.0)
+      {
+        const BWAPI::Position pull(
+            std::max(64, std::min(mapPxW - 64, up.x + static_cast<int>((vx / vl) * (6.0 * 32.0)))),
+            std::max(64, std::min(mapPxH - 64, up.y + static_cast<int>((vy / vl) * (6.0 * 32.0)))));
+        if (pull.isValid() && rt.allowAction(ApmPriority::Micro) && u->move(pull))
+          rt.commitAction();
+      }
+      continue;
+    }
+
+    if (!hasYamato || u->getEnergy() < 150 || u->getOrder() == BWAPI::Orders::FireYamatoGun)
+      continue;
+    const auto ycit = yamatoCastFrame_.find(u->getID());
+    if (ycit != yamatoCastFrame_.end() && frame - ycit->second < 72)
+      continue;
+
+    BWAPI::Unit bestTarget = nullptr;
+    int bestScore = 0;
+    for (BWAPI::Player e : BWAPI::Broodwar->enemies())
+    {
+      if (!e || e->isDefeated()) continue;
+      for (auto& eu : e->getUnits())
+      {
+        if (!eu || !eu->exists() || eu->isStasised()) continue;
+        if (usedYamatoTargets.find(eu->getID()) != usedYamatoTargets.end()) continue;
+        const auto ytit = yamatoTargetFrame_.find(eu->getID());
+        if (ytit != yamatoTargetFrame_.end() && frame - ytit->second < 96) continue;
+        const int d = u->getDistance(eu);
+        if (d > 11 * 32) continue;
+        const BWAPI::UnitType et = eu->getType();
+        int score = 0;
+        if (et == BWAPI::UnitTypes::Protoss_Carrier) score = 1000;
+        else if (et == BWAPI::UnitTypes::Protoss_Arbiter) score = 950;
+        else if (et == BWAPI::UnitTypes::Terran_Battlecruiser) score = 920;
+        else if (et == BWAPI::UnitTypes::Zerg_Ultralisk) score = 880;
+        else if (et == BWAPI::UnitTypes::Protoss_Archon) score = 860;
+        else if (et == BWAPI::UnitTypes::Terran_Siege_Tank_Siege_Mode) score = 840;
+        else if (et == BWAPI::UnitTypes::Protoss_Reaver) score = 820;
+        else if (et == BWAPI::UnitTypes::Protoss_Photon_Cannon ||
+                 et == BWAPI::UnitTypes::Zerg_Spore_Colony ||
+                 et == BWAPI::UnitTypes::Terran_Missile_Turret ||
+                 et == BWAPI::UnitTypes::Terran_Bunker ||
+                 et == BWAPI::UnitTypes::Zerg_Sunken_Colony)
+          score = 720;
+        else if (et == BWAPI::UnitTypes::Terran_Goliath || et == BWAPI::UnitTypes::Protoss_Dragoon)
+          score = 520;
+        if (score > bestScore)
+        {
+          bestScore = score;
+          bestTarget = eu;
+        }
+      }
+    }
+
+    if (bestTarget && rt.allowAction(ApmPriority::Critical) &&
+        u->useTech(BWAPI::TechTypes::Yamato_Gun, bestTarget))
+    {
+      rt.commitAction();
+      usedYamatoTargets.insert(bestTarget->getID());
+      yamatoCastFrame_[u->getID()] = frame;
+      yamatoTargetFrame_[bestTarget->getID()] = frame;
+      rt.recordEvent("cmd: Yamato_Gun " + bestTarget->getType().getName() +
+                     " by BC#" + std::to_string(u->getID()));
+    }
+  }
+}
+
+void TerranStrategy::manageNukes(Runtime& rt)
+{
+  BWAPI::Player self = BWAPI::Broodwar->self();
+  if (!self) return;
+  const int frame = BWAPI::Broodwar->getFrameCount();
+  if (frame - lastNukeFrame_ < 18) return;
+  lastNukeFrame_ = frame;
+
+  const PlayerState& b = rt.bb();
+  int pendM = 0, pendG = 0;
+  rt.pendingBuildCost(pendM, pendG);
+  const int availM = self->minerals() - pendM;
+  const int availG = self->gas() - pendG;
+
+  bool hasReadyNuke = false;
+  for (auto& u : self->getUnits())
+  {
+    if (!u || !u->exists() || !u->isCompleted() || u->getType() != BWAPI::UnitTypes::Terran_Nuclear_Silo)
+      continue;
+    if (u->hasNuke())
+    {
+      hasReadyNuke = true;
+    }
+    else if (!u->isTraining() && availM >= 200 && availG >= 200 && b.supplyLeft >= 8.0)
+    {
+      if (rt.allowAction(ApmPriority::Standard) && u->train(BWAPI::UnitTypes::Terran_Nuclear_Missile))
+      {
+        rt.commitAction();
+        rt.recordEvent("cmd: arming Nuclear_Missile");
+      }
+    }
+  }
+
+  BWAPI::Unit ghost = (rt.nukeGhostId_ >= 0) ? BWAPI::Broodwar->getUnit(rt.nukeGhostId_) : nullptr;
+  if (!ghost || !ghost->exists() || !ghost->isCompleted() ||
+      ghost->getType() != BWAPI::UnitTypes::Terran_Ghost)
+  {
+    ghost = nullptr;
+    rt.nukeGhostId_ = -1;
+  }
+
+  if (ghost && (ghost->getOrder() == BWAPI::Orders::NukePaint ||
+                ghost->getOrder() == BWAPI::Orders::NukeTrack))
+  {
+    if (self->hasResearched(BWAPI::TechTypes::Personnel_Cloaking) &&
+        !ghost->isCloaked() && ghost->getEnergy() >= 25 &&
+        rt.allowAction(ApmPriority::Critical) && ghost->cloak())
+      rt.commitAction();
+    return;
+  }
+
+  if (!hasReadyNuke)
+  {
+    rt.nukeGhostId_ = -1;
+    return;
+  }
+
+  if (!ghost)
+  {
+    int bestEnergy = -1;
+    for (auto& u : self->getUnits())
+    {
+      if (!u || !u->exists() || !u->isCompleted() || u->getType() != BWAPI::UnitTypes::Terran_Ghost)
+        continue;
+      if (u->getEnergy() > bestEnergy)
+      {
+        bestEnergy = u->getEnergy();
+        ghost = u;
+      }
+    }
+    if (!ghost) return;
+    rt.nukeGhostId_ = ghost->getID();
+  }
+
+  // Pick safest high-value enemy cluster >= 14 tiles away from all friendly/ally units.
+  BWAPI::Position bestTarget = BWAPI::Positions::None;
+  int bestScore = 0;
+  for (BWAPI::Player e : BWAPI::Broodwar->enemies())
+  {
+    if (!e || e->isDefeated()) continue;
+    for (auto& eu : e->getUnits())
+    {
+      if (!eu || !eu->exists()) continue;
+      const BWAPI::UnitType et = eu->getType();
+      if (!et.isBuilding() && !et.isResourceDepot()) continue;
+      const BWAPI::Position ep = eu->getPosition();
+      if (!ep.isValid() || !ghost->hasPath(ep)) continue;
+
+      bool safe = true;
+      for (auto& f : self->getUnits())
+      {
+        if (!f || !f->exists() || f->getID() == ghost->getID()) continue;
+        if (f->getDistance(ep) < 14 * 32) { safe = false; break; }
+      }
+      if (!safe) continue;
+      for (BWAPI::Player ally : BWAPI::Broodwar->allies())
+      {
+        if (!ally || ally->isObserver() || ally->isDefeated()) continue;
+        for (auto& au : ally->getUnits())
+        {
+          if (au && au->exists() && au->getDistance(ep) < 14 * 32) { safe = false; break; }
+        }
+        if (!safe) break;
+      }
+      if (!safe) continue;
+
+      int score = et.isResourceDepot() ? 60 : 20;
+      for (auto& eu2 : e->getUnits())
+      {
+        if (!eu2 || !eu2->exists()) continue;
+        if (eu2->getDistance(ep) <= 8 * 32)
+        {
+          const BWAPI::UnitType t2 = eu2->getType();
+          if (t2.isResourceDepot()) score += 40;
+          else if (t2.isBuilding()) score += 15;
+          else if (!t2.isWorker()) score += 12;
+          else score += 6;
+        }
+      }
+      score -= ghost->getDistance(ep) / 64;
+      if (score > bestScore) { bestScore = score; bestTarget = ep; }
+    }
+  }
+  if (!bestTarget.isValid() || bestScore < 45) return;
+
+  const BWAPI::Position nearEnemy = nearestVisibleEnemyPos(b, ghost->getPosition());
+  if (self->hasResearched(BWAPI::TechTypes::Personnel_Cloaking) &&
+      !ghost->isCloaked() && ghost->getEnergy() >= 30 &&
+      nearEnemy.isValid() && nearEnemy.getDistance(ghost->getPosition()) <= 11.0 * 32.0)
+  {
+    if (rt.allowAction(ApmPriority::Critical) && ghost->cloak())
+      rt.commitAction();
+  }
+
+  if (ghost->getDistance(bestTarget) <= 8.5 * 32.0)
+  {
+    if (rt.allowAction(ApmPriority::Critical) &&
+        ghost->useTech(BWAPI::TechTypes::Nuclear_Strike, bestTarget))
+    {
+      rt.commitAction();
+      rt.recordEvent("cmd: NUCLEAR LAUNCH at (" + std::to_string(bestTarget.x / 32) + "," +
+                     std::to_string(bestTarget.y / 32) + ")");
+    }
+    return;
+  }
+
+  BWAPI::Position stepGoal = bestTarget;
+  if (!rt.groundRoute_.direct(ghost->getPosition(), bestTarget))
+  {
+    std::vector<BWAPI::Position> turns;
+    const bool retry = rt.groundRoute_.stalled(ghost, frame);
+    const BWAPI::Position prev = (ghost->getOrder() == BWAPI::Orders::Move)
+                                     ? ghost->getOrderTargetPosition()
+                                     : BWAPI::Positions::None;
+    stepGoal = rt.groundRoute_.waypoint(ghost->getPosition(), bestTarget, turns, prev, retry);
+  }
+  if (!(ghost->getOrder() == BWAPI::Orders::Move &&
+        ghost->getOrderTargetPosition().isValid() &&
+        ghost->getOrderTargetPosition().getDistance(stepGoal) <= 3 * 32))
+  {
+    if (rt.allowAction(ApmPriority::Standard) && ghost->move(stepGoal))
+      rt.commitAction();
+  }
 }
 }  // namespace scai

@@ -141,6 +141,7 @@ struct PlayerState
   bool enemyHasTerran;
   bool enemyHasProtoss;
   bool enemyHasZerg;
+  bool enemyHasCapitalMech;
   int threatLevel;
 
   double lastDamagedSelf;
@@ -261,6 +262,8 @@ public:
   bool hasIdleProducerFor(BWAPI::UnitType type);
   void pendingBuildCost(int& outMinerals, int& outGas) const;
   int effectiveGasWorkerCap(int activeRefineries, double perGas) const;
+  int refineryWorkerCap(BWAPI::Unit ref, double basePerGas = 3.0) const;
+  bool footprintHasCreep(const BWAPI::TilePosition& tile, BWAPI::UnitType type) const;
   int groundDistTiles(const BWAPI::TilePosition& tp, int w = 1, int h = 1) const;
 
   // APM throttling & mode control.
@@ -289,6 +292,8 @@ public:
   bool attackSweepValid_;
   bool attackSearching_;
   std::vector<BWAPI::Position> attackVisited_;
+  int attackSweepSetFrame_;
+  size_t airSweepCursor_;
 
   // Base-defense hysteresis: keeps defenders committed to the last contact / under-attack
   // building for a few seconds so units do not ping-pong between the front and rally point.
@@ -303,7 +308,18 @@ public:
   GroundRoute groundRoute_;
   int nextDetourLogFrame_ = 0;
   std::map<int, int> disengageUntil_;  // Keep squad orders from overriding a short tactical withdrawal.
+  std::map<int, int> gasWorkerCooldownUntil_;
+  std::map<int, int> refineryAssignFrame_;
   std::set<int> mapControlVultureIds_;
+  std::set<int> combatRepairScvIds_;
+  int nukeGhostId_;
+  std::string terranDoctrine_;
+  int lastDoctrineSwitchFrame_;
+  struct SeenEnemyUnit { BWAPI::UnitType type; int lastSeenFrame; };
+  std::map<int, SeenEnemyUnit> seenEnemyTerranUnits_;
+  std::string tvtEnemyStyle_;
+  int lastTvtStyleSwitchFrame_;
+  bool nukeEasterEggRolled_;
   StrikePhase strikePhase_;
   BWAPI::Position strikeRallyPos_;
   int strikeRegroupUntilFrame_;
@@ -319,6 +335,9 @@ public:
   BWAPI::Position forwardAnchorPos_;
   int forwardAnchorFrame_;
   int forwardScvId_;
+  int expandBuilderId_ = -1;
+  BWAPI::TilePosition expandBuilderTile_ = BWAPI::TilePositions::None;
+  int expandBuilderUntilFrame_ = 0;
   int rescueProbeId_ = -1;  // Reserved for Shuttle pickup until unloaded.
   struct DropTeam
   {
@@ -599,6 +618,8 @@ private:
   std::set<std::string> warned_;
   std::map<std::string, double> nodeLastRun_;
   std::map<int, int> lastHp_;
+  std::map<int, int> enemyBcSeenFrame_;
+  std::map<int, int> enemyHeavyAirSeenFrame_;
   std::set<std::string> onceLogged_;
   std::string lastDemandLog_;
   bool firstTickLogged_;
