@@ -1,6 +1,7 @@
 #pragma once
 
 #include "IRaceStrategy.h"
+#include "ProtossArbiter.h"
 
 #include <map>
 
@@ -43,7 +44,6 @@ private:
   int rescueSince_ = 0;
   bool pickedUp_ = false;
   int lastMergeFrame_;
-  int lastStormFrame_;
   struct Flight
   {
     int health = -1;
@@ -53,6 +53,7 @@ private:
     int seen = 0;
   };
   std::map<int, Flight> flights_;
+  protossArbiter::State arbiters_;
   void microAir(Runtime& rt, const BWAPI::Unitset& aircraft, int frame);
 };
 }  // namespace scai

@@ -185,7 +185,9 @@ void Executor::tick(Runtime& rt)
       (buildType == BWAPI::UnitTypes::Protoss_Robotics_Facility ||
        buildType == BWAPI::UnitTypes::Protoss_Stargate ||
        buildType == BWAPI::UnitTypes::Protoss_Observatory ||
-       buildType == BWAPI::UnitTypes::Protoss_Citadel_of_Adun);
+       buildType == BWAPI::UnitTypes::Protoss_Citadel_of_Adun ||
+       buildType == BWAPI::UnitTypes::Protoss_Robotics_Support_Bay ||
+       buildType == BWAPI::UnitTypes::Protoss_Arbiter_Tribunal);
   const bool firstForge = buildType == BWAPI::UnitTypes::Protoss_Forge && b.countAll(buildType) == 0;
   const bool protossOpening = hasDemand_[ChBuild] && b.armySupply >= 8.0 &&
       (firstTechBuilding ||
@@ -257,8 +259,13 @@ void Executor::tick(Runtime& rt)
   const bool airOpening = !defending && b.armySupply >= 8.0 &&
       b.countAll(BWAPI::UnitTypes::Protoss_Gateway) >= 4;
   const bool needObserver = airOpening && b.countAll(BWAPI::UnitTypes::Protoss_Observer) == 0;
-  const bool needCorsairs = airOpening && b.countAll(BWAPI::UnitTypes::Protoss_Corsair) < 2;
+  const bool needCorsairs = airOpening && b.enemyHasZerg && b.countAll(BWAPI::UnitTypes::Protoss_Corsair) < 2;
   const auto trainType = demand_[ChTrain].unit;
+  const auto priority = rt.priorityProduction_;
+  const bool priorityTrain = hasDemand_[ChTrain] &&
+      ((priority != BWAPI::UnitTypes::None && trainType == priority) ||
+       (rt.arbiterGasReserve_ && trainType == BWAPI::UnitTypes::Protoss_Arbiter));
+  const int savedGas = priority == BWAPI::UnitTypes::None ? rt.arbiterGasReserve_ : priority.gasPrice();
   const bool airFirst = hasDemand_[ChTrain] && !needSupplyBuild && !naturalDefense &&
       demand_[ChBuild].label != "ensureGas" && expandReserveM == 0 &&
       ((needObserver && trainType == BWAPI::UnitTypes::Protoss_Observer) ||
@@ -319,7 +326,9 @@ void Executor::tick(Runtime& rt)
   static const int kNormalOrder[ChCount]       = { ChWorker, ChExpand, ChBuild, ChResearch, ChTrain };
   static const int kArmyPriorityOrder[ChCount] = { ChWorker, ChTrain, ChResearch, ChExpand, ChBuild };
   static const int kDefendOrder[ChCount]       = { ChWorker, ChTrain, ChBuild, ChResearch, ChExpand };
-  const bool useArmyFirst = airFirst || (armyPriorityMode && !buildIsEssential && expandReserveM == 0);
+  const bool budgeted = priorityTrain && !needSupplyBuild && !naturalDefense && !expandReserveM;
+  const bool useArmyFirst = airFirst || budgeted ||
+                            (armyPriorityMode && !buildIsEssential && expandReserveM == 0);
   const int* order = defending ? kDefendOrder : (useArmyFirst ? kArmyPriorityOrder : kNormalOrder);
   for (int ci = 0; ci < ChCount; ++ci)
   {
@@ -331,6 +340,9 @@ void Executor::tick(Runtime& rt)
       if (!isSupplyAction) continue;
     }
     if ((defending || naturalDefense) && ch == ChExpand) continue;
+    if (ch == ChBuild && savedGas && buildType.gasPrice() > 0 &&
+        buildType != BWAPI::UnitTypes::Protoss_Arbiter_Tribunal &&
+        self->gas() - pendG < buildType.gasPrice() + savedGas) continue;
     if (!defending && ch == ChBuild && expandReserveM > 0 && demand_[ch].label != "ensureSupply")
     {
       const int reqM = demand_[ch].unit.isValid() ? demand_[ch].unit.mineralPrice() : 0;
@@ -342,8 +354,9 @@ void Executor::tick(Runtime& rt)
       const int cushion = (b.armySupply < 22.0) ? 120 : 60;
       if (self->minerals() - pendM < reqM + cushion) continue;
     }
-    if (!defending && ch == ChResearch && !openingUpgrade &&
-        (expandReserveM > 0 || buildReserveM > 0 || buildReserveG > 0))
+    const bool protectBuild = !defending && !openingUpgrade &&
+        (expandReserveM > 0 || buildReserveM > 0 || buildReserveG > 0);
+    if (ch == ChResearch && (protectBuild || savedGas))
     {
       int reqM = 0, reqG = 0;
       const Demand& rd = demand_[ChResearch];
@@ -362,8 +375,10 @@ void Executor::tick(Runtime& rt)
           reqG = rd.upgrade.gasPrice(lvl);
         }
       }
-      if (self->minerals() - pendM - expandReserveM - buildReserveM < reqM ||
-          self->gas() - pendG - buildReserveG < reqG) continue;
+      const bool arbiterTech = rd.tech == BWAPI::TechTypes::Stasis_Field || rd.tech == BWAPI::TechTypes::Recall;
+      if (!arbiterTech && savedGas && reqG && self->gas() - pendG < savedGas + reqG) continue;
+      if (protectBuild && (self->minerals() - pendM - expandReserveM - buildReserveM < reqM ||
+          (!arbiterTech && self->gas() - pendG - buildReserveG < reqG))) continue;
     }
     // Saving for a Nexus, tech building and upgrade at once can idle the
     // first Nexus for minutes. Keep growing until the main has a mineral line.
@@ -371,9 +386,10 @@ void Executor::tick(Runtime& rt)
     const bool growMain = ch == ChTrain && demand_[ch].unit == BWAPI::UnitTypes::Protoss_Probe &&
         b.workers < 18 && b.countAll(BWAPI::UnitTypes::Protoss_Cybernetics_Core) > 0 &&
         !needSupplyBuild && !needUrgentSupply && !defending && !naturalDefense;
-    const int resM = (ch == ChTrain && !growMain && !airFirst) ? trainReserveM : 0;
-    const int resG = (ch == ChTrain && !growMain && !airFirst &&
-                      (!airOpening || trainType.gasPrice() > 0)) ? trainReserveG : 0;
+    const int resM = (ch == ChTrain && !growMain && !airFirst && !budgeted) ? trainReserveM : 0;
+    const int resG = (ch == ChTrain && !growMain && !airFirst && !priorityTrain &&
+                      (!(airOpening || savedGas) || trainType.gasPrice() > 0))
+                     ? std::max(savedGas, trainReserveG) : 0;
     if (tryExecute(rt, demand_[ch], resM, resG))
     {
       hasDemand_[ch] = false;
@@ -416,6 +432,8 @@ void Executor::tick(Runtime& rt)
   if (frame % 4 == 0) rt.raceStrategy().microSpecialUnits(rt);
   if (frame % 6 == 0 && self->getRace() == BWAPI::Races::Protoss)
     protossGround::disengage(rt);
+  if (frame % 8 == 0 && self->getRace() == BWAPI::Races::Protoss)
+    protossGround::focusFire(rt);
 
   // Keep idle workers mining & evenly split across mineral patches (every 6 frames).
   if (frame % 12 == 0) manageOpeningScouts(rt);
@@ -1172,6 +1190,18 @@ void manageWorkers(Runtime& rt)
   };
   std::vector<DepotSat> sats;
   sats.reserve(depots.size());
+  const bool probes = self->getRace() == BWAPI::Races::Protoss;
+  // A stack of 50 mineral patches should not hold 54 Probes in the main
+  // before a new Nexus gets workers. Count transfers at their destination.
+  auto donorFloor = [probes](int patches) {
+    const int keep = std::max(10, patches + 4);
+    return probes ? std::min(16, keep) : keep;
+  };
+  auto miningTile = [probes](BWAPI::Unit u) {
+    const auto patch = probes && u->isGatheringMinerals() ? u->getOrderTarget() : nullptr;
+    return patch && patch->exists() && patch->getType().isMineralField() ?
+           patch->getTilePosition() : u->getTilePosition();
+  };
   for (size_t i = 0; i < depots.size(); ++i)
   {
     DepotSat ds;
@@ -1199,7 +1229,7 @@ void manageWorkers(Runtime& rt)
     if (!u || !u->exists() || !u->getType().isWorker() || !u->isCompleted()) continue;
     if (u->isGatheringGas() || u->isCarryingGas() || u->isConstructing() || u->isRepairing()) continue;
     if (isWorkerReserved(rt, u->getID())) continue;
-    const BWAPI::TilePosition wt = u->getTilePosition();
+    const BWAPI::TilePosition wt = miningTile(u);
     const int wElev = BWAPI::Broodwar->getGroundHeight(wt.x, wt.y) / 2;
     int bestIdx = -1;
     double bestDist = 14.0001;
@@ -1238,7 +1268,7 @@ void manageWorkers(Runtime& rt)
         if (burstRecv < 0 || sats[i].workers < sats[static_cast<size_t>(burstRecv)].workers)
           burstRecv = static_cast<int>(i);
       }
-      const int keepFloor = std::max(10, sats[i].liveMinerals + 4);
+      const int keepFloor = donorFloor(sats[i].liveMinerals);
       if (sats[i].workers > keepFloor)
       {
         if (burstDonor < 0 || sats[i].workers > sats[static_cast<size_t>(burstDonor)].workers)
@@ -1250,7 +1280,7 @@ void manageWorkers(Runtime& rt)
       const DepotSat& rds = sats[static_cast<size_t>(burstRecv)];
       const DepotSat& dds = sats[static_cast<size_t>(burstDonor)];
       const int recvNeed = std::min(8, rds.liveMinerals) - rds.workers;
-      const int donorAvail = dds.workers - std::max(10, dds.liveMinerals + 4);
+      const int donorAvail = dds.workers - donorFloor(dds.liveMinerals);
       const int maxBurst = std::min(4, std::min(recvNeed, donorAvail));
       if (maxBurst > 0)
       {
@@ -1266,7 +1296,7 @@ void manageWorkers(Runtime& rt)
           if (u->isCarryingMinerals()) continue;
           if (isWorkerReserved(rt, u->getID())) continue;
           if (!(u->isIdle() || u->isGatheringMinerals())) continue;
-          const BWAPI::TilePosition wt = u->getTilePosition();
+          const BWAPI::TilePosition wt = miningTile(u);
           if ((BWAPI::Broodwar->getGroundHeight(wt.x, wt.y) / 2) != donorElev) continue;
           if (tileDist(wt, donorTp) > 14.0) continue;
           if (!u->hasPath(refMin)) continue;
@@ -1336,7 +1366,7 @@ void manageWorkers(Runtime& rt)
     if (u->isCarryingMinerals()) continue;
     if (isWorkerReserved(rt, u->getID())) continue;
     if (!(u->isIdle() || u->isGatheringMinerals())) continue;
-    const BWAPI::TilePosition wt = u->getTilePosition();
+    const BWAPI::TilePosition wt = miningTile(u);
     if ((BWAPI::Broodwar->getGroundHeight(wt.x, wt.y) / 2) != donorElev) continue;
     if (tileDist(wt, donorTp) > 14.0) continue;
     if (!u->hasPath(recvMin)) continue;
@@ -1536,13 +1566,13 @@ bool tryBuildStructure(Runtime& rt, const Demand& d)
 
   if (d.placement == BuildPlacement::Geyser)
   {
-    target = findGeyserTileForBuild(rt, mainBase, type);
+    target = d.base.isValid() && type == BWAPI::UnitTypes::Protoss_Assimilator
+             ? protossDefense::geyserAt(rt, d.base) : findGeyserTileForBuild(rt, mainBase, type);
   }
   else if (protossDefense::isLocal(d))
   {
-    const auto natural = protossDefense::natural(rt);
-    if (!natural.isValid()) return false;
-    target = rt.raceStrategy().findBuildTile(rt, natural, type);
+    if (!d.base.isValid()) return false;
+    target = rt.raceStrategy().findBuildTile(rt, d.base, type);
   }
   else if (d.placement == BuildPlacement::Expansion)
   {
@@ -1655,7 +1685,8 @@ bool tryBuildStructure(Runtime& rt, const Demand& d)
       tierBase = 100000 + (u->getOrder() == BWAPI::Orders::MiningMinerals ? 2000 : 0);
     }
 
-    const int score = tierBase + u->getDistance(targetPos);
+    const int distance = u->getDistance(targetPos);
+    const int score = tierBase + distance + (d.base.isValid() && distance > 14 * 32 ? 200000 : 0);
     if (score < bestScore)
     {
       bestScore = score;
@@ -2425,7 +2456,7 @@ void issueArmyOrder(Runtime& rt, const Order& o)
         if (et.isWorker() || et.isBuilding() || et.isBeacon() || et.isSpecialBuilding()) continue;
         if (et.supplyRequired() <= 0) continue;
         const int distance = eu->getDistance(center);
-        if (distance > radiusPx) continue;
+        if (distance > radiusPx || (protoss && eu->isStasised())) continue;
         if (protoss && !eu->isFlying() && et.groundWeapon() != BWAPI::WeaponTypes::None &&
             distance > e->weaponMaxRange(et.groundWeapon()) + 32 &&
             !rt.groundRoute_.direct(center, eu->getPosition())) continue;
@@ -2666,11 +2697,8 @@ void issueArmyOrder(Runtime& rt, const Order& o)
     if (!strikeUnits.empty() && strikeCenter.isValid())
     {
       BWAPI::Position attackTarget = target;
-      BWAPI::Position nearEnemy = nearestVisibleEnemyPos(b, strikeCenter);
-      // A sighting on the opposite bank isn't a local skirmish. Units in
-      // weapon range still shoot, while the rest keep heading for the bridge.
-      if (protoss && nearEnemy.isValid() && !rt.groundRoute_.direct(strikeCenter, nearEnemy))
-        nearEnemy = BWAPI::Positions::None;
+      const auto nearEnemy = protoss ? protossGround::contact(rt, strikeCenter) :
+                                      nearestVisibleEnemyPos(b, strikeCenter);
       if (nearEnemy.isValid() && nearEnemy.getDistance(strikeCenter) <= 18.0 * 32.0)
       {
         attackTarget = nearEnemy;

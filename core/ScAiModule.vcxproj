@@ -109,6 +109,9 @@
     <ClInclude Include="Source\PlacementUtil.h" />
     <ClInclude Include="Source\GroundRoute.h" />
     <ClInclude Include="Source\ProtossDefense.h" />
+    <ClInclude Include="Source\ProtossProduction.h" />
+    <ClInclude Include="Source\ProtossArbiter.h" />
+    <ClInclude Include="Source\ProtossDrop.h" />
     <ClInclude Include="Source\ProtossGround.h" />
     <ClInclude Include="Source\IRaceStrategy.h" />
     <ClInclude Include="Source\RaceStrategyFactory.h" />

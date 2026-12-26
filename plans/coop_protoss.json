@@ -2,8 +2,8 @@
   "$schema": "../contract/plan.schema.json",
   "meta": {
     "name": "coop_protoss",
-    "title": "GPT Thuban v1.0 · 右枢｜五兵营龙骑，双机场海盗船",
-    "description": "三兵营接锻炉，一攻开研后补第四兵营。先下机械台、星门和阿顿圣殿，二矿前两门光子炮开工后再补第五兵营。优先出首架侦测器与前两艘海盗船，随后补双星门、双锻炉和二矿 5–6 门炮。侦测器先升视野再提速，海盗成队后并行升空攻空甲。",
+    "title": "GPT Thuban v1.0 · 右枢｜龙骑金甲，对虫双星门海盗船",
+    "description": "三兵营接锻炉，一攻开研后补第四兵营。先下机械台、星门和阿顿圣殿，二矿前两门光子炮开工后再补第五兵营。分矿就近采气设防，富矿补至十门炮。缺气时多出狂热者，遇飞龙增派海盗船守矿，运输机搭载金甲随军空投，后期仲裁者负责冰冻和召回。",
     "version": 1,
     "race": "Protoss",
     "evalEveryFrames": 12
@@ -211,7 +211,9 @@
         },
         "then": [
           { "type": "trainUnit", "unit": "Protoss_Observer", "count": 1, "when": { "type": "gasAtLeast", "value": 75 } },
-          { "type": "trainUnit", "unit": "Protoss_Corsair", "count": 2, "when": { "type": "gasAtLeast", "value": 100 } }
+          { "type": "trainUnit", "unit": "Protoss_Corsair", "count": 2, "when": { "type": "all", "conds": [
+            { "type": "enemyRaceIs", "race": "Zerg" }, { "type": "gasAtLeast", "value": 100 }
+          ] } }
         ]
       },
       {
@@ -226,6 +228,7 @@
             "cond": {
               "type": "all",
               "conds": [
+                { "type": "enemyRaceIs", "race": "Zerg" },
                 { "type": "enemyAirSupplyAtLeast", "value": 6 },
                 { "type": "workersAtLeast", "value": 16 }
               ]
@@ -308,7 +311,7 @@
         "cond": { "type": "ownCountAtLeast", "unit": "Protoss_Gateway", "value": 4 },
         "then": [
           { "type": "buildBuilding", "building": "Protoss_Robotics_Facility", "count": 1 },
-          { "type": "buildBuilding", "building": "Protoss_Stargate", "count": 1 },
+          { "type": "buildBuilding", "building": "Protoss_Stargate", "count": 1, "when": { "type": "enemyRaceIs", "race": "Zerg" } },
           { "type": "buildBuilding", "building": "Protoss_Observatory", "count": 1 },
           { "type": "buildBuilding", "building": "Protoss_Citadel_of_Adun", "count": 1 },
           {
@@ -317,7 +320,10 @@
               "type": "all",
               "conds": [
                 { "type": "ownCountAtLeast", "unit": "Protoss_Robotics_Facility", "value": 1 },
-                { "type": "ownCountAtLeast", "unit": "Protoss_Stargate", "value": 1 },
+                { "type": "any", "conds": [
+                  { "type": "not", "cond": { "type": "enemyRaceIs", "race": "Zerg" } },
+                  { "type": "ownCountAtLeast", "unit": "Protoss_Stargate", "value": 1 }
+                ] },
                 { "type": "ownCountAtLeast", "unit": "Protoss_Citadel_of_Adun", "value": 1 }
               ]
             }
@@ -340,6 +346,7 @@
         "when": {
           "type": "all",
           "conds": [
+            { "type": "enemyRaceIs", "race": "Zerg" },
             { "type": "ownCountAtLeast", "unit": "Protoss_Gateway", "value": 5 },
             { "type": "hasTech", "tech": "Protoss_Ground_Weapons", "includePending": true },
             {
@@ -363,7 +370,35 @@
           ]
         }
       },
-      { "type": "trainUnit", "unit": "Protoss_Corsair", "count": 2, "when": { "type": "gasAtLeast", "value": 100 } },
+      { "type": "trainUnit", "unit": "Protoss_Corsair", "count": 2, "when": { "type": "all", "conds": [
+        { "type": "enemyRaceIs", "race": "Zerg" }, { "type": "gasAtLeast", "value": 100 }
+      ] } },
+      {
+        "type": "if",
+        "cond": {
+          "type": "all",
+          "conds": [
+            { "type": "ownCountAtLeast", "unit": "Protoss_Nexus", "value": 2, "includePending": false },
+            { "type": "ownCountAtLeast", "unit": "Protoss_Observer", "value": 1, "includePending": false },
+            { "type": "any", "conds": [
+              { "type": "not", "cond": { "type": "enemyRaceIs", "race": "Zerg" } },
+              { "type": "ownCountAtLeast", "unit": "Protoss_Corsair", "value": 2 }
+            ] }
+          ]
+        },
+        "then": [
+          { "type": "buildBuilding", "building": "Protoss_Robotics_Support_Bay", "count": 1 },
+          { "type": "trainUnit", "unit": "Protoss_Reaver", "count": 1, "when": { "type": "gasAtLeast", "value": 100 } },
+          {
+            "type": "if",
+            "cond": { "type": "ownCountAtLeast", "unit": "Protoss_Reaver", "value": 1 },
+            "then": [
+              { "type": "research", "tech": "Gravitic_Drive" },
+              { "type": "trainUnit", "unit": "Protoss_Shuttle", "count": 2, "when": { "type": "mineralsAtLeast", "value": 700 } }
+            ]
+          }
+        ]
+      },
       { "type": "trainUnit", "unit": "Protoss_Zealot", "count": 5 },
       {
         "type": "trainUnit", "unit": "Protoss_Zealot", "count": 12,
@@ -377,7 +412,9 @@
       },
       { "type": "trainUnit", "unit": "Protoss_Dragoon", "count": 5, "when": { "type": "gasAtLeast", "value": 50 } },
       { "type": "trainUnit", "unit": "Protoss_Observer", "count": 3, "when": { "type": "gasAtLeast", "value": 75 } },
-      { "type": "trainUnit", "unit": "Protoss_Corsair", "count": 4, "when": { "type": "gasAtLeast", "value": 100 } },
+      { "type": "trainUnit", "unit": "Protoss_Corsair", "count": 4, "when": { "type": "all", "conds": [
+        { "type": "enemyRaceIs", "race": "Zerg" }, { "type": "gasAtLeast", "value": 100 }
+      ] } },
       {
         "type": "buildBuilding", "building": "Protoss_Forge", "count": 1,
         "when": { "type": "armySupplyAtLeast", "value": 10 }
@@ -394,6 +431,10 @@
         },
         "then": [
           { "type": "buildBuilding", "building": "Protoss_Templar_Archives", "count": 1 },
+          {
+            "type": "buildBuilding", "building": "Protoss_Stargate", "count": 1,
+            "when": { "type": "ownCountAtLeast", "unit": "Protoss_Templar_Archives", "value": 1 }
+          },
           { "type": "buildBuilding", "building": "Protoss_Photon_Cannon", "count": { "weight": "defense", "min": 1, "max": 3 } },
           { "type": "trainUnit", "unit": "Protoss_High_Templar", "count": 1, "when": { "type": "gasAtLeast", "value": 150 } },
           { "type": "research", "tech": "Psionic_Storm" },
@@ -415,6 +456,7 @@
         "cond": {
           "type": "any",
           "conds": [
+            { "type": "not", "cond": { "type": "enemyRaceIs", "race": "Zerg" } },
             { "type": "ownCountAtLeast", "unit": "Protoss_Corsair", "value": 2 },
             { "type": "armySupplyAtLeast", "value": 16 },
             { "type": "modeIs", "mode": "defend" }
@@ -431,6 +473,7 @@
           "type": "all",
           "conds": [
             { "type": "operationalBasesAtLeast", "count": 2, "minWorkers": 8 },
+            { "type": "enemyRaceIs", "race": "Zerg" },
             { "type": "ownCountAtLeast", "unit": "Protoss_Corsair", "value": 4, "includePending": false }
           ]
         },

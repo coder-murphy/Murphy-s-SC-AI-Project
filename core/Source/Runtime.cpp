@@ -10,6 +10,8 @@
 
 #include "Executor.h"
 #include "ProtossDefense.h"
+#include "ProtossArbiter.h"
+#include "ProtossProduction.h"
 #include "RaceStrategyFactory.h"
 
 namespace scai
@@ -597,6 +599,7 @@ void Runtime::resetRuntime()
   evalEvery_ = 12;
   bb_ = PlayerState();
   groundRoute_ = GroundRoute();
+  strikeContactId_ = -1;
   nextDetourLogFrame_ = 0;
   disengageUntil_.clear();
   warned_.clear();
@@ -634,6 +637,11 @@ void Runtime::resetRuntime()
   forwardAnchorFrame_ = -100000;
   forwardScvId_ = -1;
   rescueProbeId_ = -1;
+  dropShuttleId_ = dropReaverId_ = -1;
+  dropNextFrame_ = dropReadyFrame_ = arbiterGasReserve_ = 0;
+  stormPos_ = BWAPI::Positions::None;
+  stormFrame_ = -10000;
+  priorityProduction_ = BWAPI::UnitTypes::None;
   matchSelfName_.clear();
   matchSelfRace_.clear();
   matchSelfRaceShort_.clear();
@@ -937,9 +945,9 @@ void Runtime::sample()
       if (u->isIdle() && !u->isConstructing()) ++idleWorkers;
     }
 
-    // Detection, rescue and air superiority have their own orders. They cannot
-    // hold a mineral line against ground units or satisfy an attack threshold.
+    // Keep individually controlled aircraft and drop crews out of squad orders.
     if (isCombatType(t) && t != BWAPI::UnitTypes::Protoss_Shuttle &&
+        t != BWAPI::UnitTypes::Protoss_Reaver && t != BWAPI::UnitTypes::Protoss_Arbiter &&
         t != BWAPI::UnitTypes::Protoss_Observer && t != BWAPI::UnitTypes::Protoss_Corsair && u->isCompleted())
     {
       b.combatUnits.push_back(u);
@@ -1226,6 +1234,7 @@ void Runtime::sample()
   // ---- visible enemies ----
   double enemySupply = 0.0;
   double enemyAirSupply = 0.0;
+  int mutalisks = 0;
   for (BWAPI::Player e : BWAPI::Broodwar->enemies())
   {
     if (!e || e->isDefeated()) continue;
@@ -1272,10 +1281,18 @@ void Runtime::sample()
       }
       if (isCombatType(t)) enemySupply += static_cast<double>(t.supplyRequired()) * 0.5;
       if (isAirThreatType(t)) enemyAirSupply += static_cast<double>(t.supplyRequired()) * 0.5;
+      if (t == BWAPI::UnitTypes::Zerg_Mutalisk) ++mutalisks;
     }
   }
   b.enemyArmySupplyVisible = enemySupply;
   b.enemyAirSupplyVisible = enemyAirSupply;
+  // Keep the response while a raid slips back into fog of war.
+  if (b.frame - b.lastMutaliskFrame > 90 * 24) b.recentMutalisks = 0;
+  if (mutalisks)
+  {
+    b.lastMutaliskFrame = b.frame;
+    b.recentMutalisks = std::max(mutalisks, b.recentMutalisks);
+  }
   if (enemyAirSupply > b.enemyAirSupplyPeak) b.enemyAirSupplyPeak = enemyAirSupply;
 
   // ---- base positions ----
@@ -3459,11 +3476,29 @@ void Runtime::tickPlan()
     return;
   }
 
+  const bool thuban = plan_.get("meta").get("name").asString() == "coop_protoss" &&
+                      BWAPI::Broodwar->self() && BWAPI::Broodwar->self()->getRace() == BWAPI::Races::Protoss;
+  const auto previous = bb_.order;
   runDecision(plan_.get("decision"), "d");
+  // The launch threshold must not recall a wave after its first casualty.
+  // Explicit orders, emergencies and support requests still take precedence.
+  if (thuban && previous.kind == "attack" && bb_.mode == "develop" && bb_.playerOrder == "none" &&
+      bb_.frame >= bb_.homeAlertUntil && !strikeSquadIds_.empty() && bb_.armySupply >= 24)
+  {
+    bb_.mode = "attack";
+    bb_.order = previous;
+    bb_.order.minArmySupply = 24;
+  }
   evalProd(plan_.get("production"), "p", ds);
-  if (plan_.get("meta").get("name").asString() == "coop_protoss" &&
-      BWAPI::Broodwar->self() && BWAPI::Broodwar->self()->getRace() == BWAPI::Races::Protoss)
+  priorityProduction_ = BWAPI::UnitTypes::None;
+  arbiterGasReserve_ = 0;
+  if (thuban)
+  {
+    protossProduction::schedule(*this, ds);
+    if (priorityProduction_ == BWAPI::UnitTypes::None) protossArbiter::schedule(*this, ds);
     protossDefense::schedule(*this, ds);
+    protossProduction::balanceGround(*this, ds);
+  }
 
   // Log the per-channel demand set when it changes: "demands -> train:... build:... ..."
   std::string sig = "demands ->";

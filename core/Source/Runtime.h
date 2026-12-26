@@ -85,6 +85,7 @@ struct Demand
   BWAPI::TechType tech;
   BWAPI::UpgradeType upgrade;
   BuildPlacement placement;
+  BWAPI::TilePosition base = BWAPI::TilePositions::None;
   double a;             // extra numeric argument (workers per refinery for AssignGas)
   double minMinerals;   // used for expand
   std::string label;
@@ -134,6 +135,8 @@ struct PlayerState
   double enemyArmySupplyVisible;
   double enemyAirSupplyVisible;
   double enemyAirSupplyPeak;
+  int recentMutalisks = 0;
+  int lastMutaliskFrame = -10000;
   bool enemyHasTerran;
   bool enemyHasProtoss;
   bool enemyHasZerg;
@@ -289,6 +292,7 @@ public:
 
   // 2-squad wave reinforcement & high-ground cohesion staging (prevents 1-by-1 trickle attacks).
   std::set<int> strikeSquadIds_;
+  int strikeContactId_ = -1;
   GroundRoute groundRoute_;
   int nextDetourLogFrame_ = 0;
   std::map<int, int> disengageUntil_;  // Keep squad orders from overriding a short tactical withdrawal.
@@ -309,6 +313,12 @@ public:
   int forwardAnchorFrame_;
   int forwardScvId_;
   int rescueProbeId_ = -1;  // Reserved for Shuttle pickup until unloaded.
+  int dropShuttleId_ = -1, dropReaverId_ = -1;
+  int dropNextFrame_ = 0, dropReadyFrame_ = 0;
+  int arbiterGasReserve_ = 0;
+  BWAPI::Position stormPos_ = BWAPI::Positions::None;
+  int stormFrame_ = -10000;
+  BWAPI::UnitType priorityProduction_ = BWAPI::UnitTypes::None;
 
   struct MatchParticipant
   {

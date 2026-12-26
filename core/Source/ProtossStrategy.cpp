@@ -6,6 +6,7 @@
 
 #include "PlacementUtil.h"
 #include "ProtossDefense.h"
+#include "ProtossDrop.h"
 #include "Runtime.h"
 
 namespace scai
@@ -13,8 +14,7 @@ namespace scai
 using namespace placement;
 
 ProtossStrategy::ProtossStrategy()
-  : lastMergeFrame_(-100000),
-    lastStormFrame_(-100000)
+  : lastMergeFrame_(-100000)
 {
 }
 
@@ -25,8 +25,8 @@ void ProtossStrategy::reset()
   rescueSince_ = 0;
   pickedUp_ = false;
   lastMergeFrame_ = -100000;
-  lastStormFrame_ = -100000;
   flights_.clear();
+  arbiters_ = {};
 }
 
 int ProtossStrategy::maxConcurrentSupplyProviders(const Runtime& rt) const
@@ -586,7 +586,7 @@ void ProtossStrategy::maintainBase(Runtime& rt)
   BWAPI::Unit shuttle = nullptr;
   for (auto u : self->getUnits())
     if (u && u->exists() && u->isCompleted() && u->getType() == BWAPI::UnitTypes::Protoss_Shuttle &&
-        u->isIdle() && u->getLoadedUnits().empty()) { shuttle = u; break; }
+        u->getID() != rt.dropShuttleId_ && u->isIdle() && u->getLoadedUnits().empty()) { shuttle = u; break; }
   if (!shuttle) { probeWatch_.clear(); return; }
 
   std::map<int, ProbeWatch> previous;
@@ -629,6 +629,23 @@ void ProtossStrategy::microSpecialUnits(Runtime& rt)
   const int maxScarabs = self->getUpgradeLevel(BWAPI::UpgradeTypes::Reaver_Capacity) > 0 ? 10 : 5;
   const bool hasStorm = self->hasResearched(BWAPI::TechTypes::Psionic_Storm);
   BWAPI::Unitset aircraft;
+  std::vector<BWAPI::Position> stormTargets, friends;
+  if (hasStorm && frame - rt.stormFrame_ >= 20 && b.countDone(BWAPI::UnitTypes::Protoss_High_Templar))
+  {
+    for (auto e : BWAPI::Broodwar->enemies())
+      if (e && !e->isDefeated())
+        for (auto u : e->getUnits())
+          if (u && u->exists() && !u->getType().isBuilding() && !u->isUnderStorm() &&
+              !u->isStasised() && !u->isInvincible() && u->getPosition().isValid())
+            stormTargets.push_back(u->getPosition());
+    auto addFriends = [&](BWAPI::Player p) {
+      for (auto u : p->getUnits())
+        if (u && u->exists() && !u->isLoaded() && !u->getType().isBuilding()) friends.push_back(u->getPosition());
+    };
+    addFriends(self);
+    for (auto ally : BWAPI::Broodwar->allies())
+      if (ally && ally != self && !ally->isObserver()) addFriends(ally);
+  }
 
   // 1) Carrier Interceptors, Reaver Scarabs, and High Templar Psionic Storm.
   for (auto& u : self->getUnits())
@@ -636,7 +653,7 @@ void ProtossStrategy::microSpecialUnits(Runtime& rt)
     if (!u || !u->exists() || !u->isCompleted()) continue;
     const BWAPI::UnitType t = u->getType();
 
-    if (t == BWAPI::UnitTypes::Protoss_Corsair || t == BWAPI::UnitTypes::Protoss_Observer)
+    if ((t == BWAPI::UnitTypes::Protoss_Corsair && b.enemyHasZerg) || t == BWAPI::UnitTypes::Protoss_Observer)
     {
       aircraft.insert(u);
       continue;
@@ -657,31 +674,29 @@ void ProtossStrategy::microSpecialUnits(Runtime& rt)
         rt.commitAction();
       continue;
     }
-    if (hasStorm && t == BWAPI::UnitTypes::Protoss_High_Templar && !isMerging(u) &&
-        u->getEnergy() >= 75 && frame - lastStormFrame_ >= 48)
+    if (stormTargets.size() >= 3 && t == BWAPI::UnitTypes::Protoss_High_Templar && !isMerging(u) &&
+        u->getEnergy() >= 75 && frame - rt.stormFrame_ >= 20 && u->getOrder() != BWAPI::Orders::CastPsionicStorm)
     {
       // Find an enemy cluster of >= 3 non-building units within cast range (9 tiles).
       BWAPI::Position bestPos = BWAPI::Positions::None;
-      int bestHits = 2;
-      for (BWAPI::Player e : BWAPI::Broodwar->enemies())
+      int bestHits = 0, bestScore = 2;
+      for (auto ep : stormTargets)
       {
-        if (!e || e->isDefeated()) continue;
-        for (auto& eu : e->getUnits())
-        {
-          if (!eu || !eu->exists() || eu->getType().isBuilding()) continue;
-          const BWAPI::Position ep = eu->getPosition();
-          if (!ep.isValid() || ep.getDistance(u->getPosition()) > 9.0 * 32.0) continue;
-          int hits = 0;
-          for (size_t k = 0; k < b.visibleEnemyPos.size(); ++k)
-            if (b.visibleEnemyPos[k].getDistance(ep) <= 3.0 * 32.0) ++hits;
-          if (hits > bestHits) { bestHits = hits; bestPos = ep; }
-        }
+        if (ep.getDistance(u->getPosition()) > 9 * 32 ||
+            (frame - rt.stormFrame_ < 72 && ep.getDistance(rt.stormPos_) < 3 * 32)) continue;
+        int hits = 0, collateral = 0;
+        for (auto other : stormTargets) if (other.getDistance(ep) <= 48) ++hits;
+        if (hits <= bestScore) continue;
+        for (auto ally : friends) if (ally.getDistance(ep) <= 56) ++collateral;
+        const int score = hits - 2 * collateral;
+        if (score > bestScore) { bestScore = score; bestHits = hits; bestPos = ep; }
       }
       if (bestPos.isValid() && rt.allowAction(ApmPriority::Critical) &&
           u->useTech(BWAPI::TechTypes::Psionic_Storm, bestPos))
       {
         rt.commitAction();
-        lastStormFrame_ = frame;
+        rt.stormFrame_ = frame;
+        rt.stormPos_ = bestPos;
         rt.recordEvent("cmd: Psionic_Storm at (" + std::to_string(bestPos.x / 32) + "," +
                        std::to_string(bestPos.y / 32) + ") hits=" + std::to_string(bestHits));
       }
@@ -689,6 +704,8 @@ void ProtossStrategy::microSpecialUnits(Runtime& rt)
   }
 
   microAir(rt, aircraft, frame);
+  protossDrop::tick(rt, rescueShuttleId_);
+  protossArbiter::micro(rt, arbiters_, frame);
 }
 
 namespace
@@ -699,6 +716,7 @@ struct AirThreat
   int reach;
   bool avoid;     // Ground AA or Scourge. Do not chase targets through this zone.
   bool detector;
+  BWAPI::Unit unit;
 };
 
 BWAPI::Position closestDepot(const PlayerState& b, BWAPI::Position pos)
@@ -749,14 +767,14 @@ void ProtossStrategy::microAir(Runtime& rt, const BWAPI::Unitset& aircraft, int 
   const PlayerState& b = rt.bb();
   const auto escort = b.armyCenterValid ? b.armyCenter : closestDepot(b, BWAPI::Positions::Origin);
   std::vector<AirThreat> threats;
-  std::vector<BWAPI::Unit> targets, observers;
+  std::vector<BWAPI::Unit> targets, observers, corsairs;
   std::vector<BWAPI::Position> hidden;
   for (auto enemy : BWAPI::Broodwar->enemies())
   {
     if (!enemy || enemy->isDefeated()) continue;
     for (auto u : enemy->getUnits())
     {
-      if (!u || !u->exists() || !u->getPosition().isValid()) continue;
+      if (!u || !u->exists() || !u->getPosition().isValid() || u->isStasised()) continue;
       const auto type = u->getType();
       const auto pos = u->getPosition();
       if (u->isCloaked() || u->isBurrowed())
@@ -774,10 +792,25 @@ void ProtossStrategy::microAir(Runtime& rt, const BWAPI::Unitset& aircraft, int 
       if (type == Protoss_Carrier) range = 8 * 32;
       if (type == Zerg_Scourge) range = 3 * 32;
       if (range > 0)
-        threats.push_back({pos, range + type.width() / 2 + 32, !u->isFlying() || type == Zerg_Scourge, type.isDetector()});
+        threats.push_back({pos, range + type.width() / 2 + 32, !u->isFlying() || type == Zerg_Scourge, type.isDetector(), u});
     }
   }
 
+  // Keep a home wing within interception distance while the rest can hunt.
+  // Assign the closest ships first so patrol duty doesn't churn every frame.
+  std::map<int, BWAPI::Position> patrol;
+  for (auto u : aircraft) if (u->getType() == Protoss_Corsair) corsairs.push_back(u);
+  const int guards = b.recentMutalisks ? (int(corsairs.size()) + 1) / 2 : int(corsairs.size()) / 4;
+  for (int i = 0; i < guards && !b.ownDepotPos.empty(); ++i)
+  {
+    const auto home = b.ownDepotPos[i % b.ownDepotPos.size()];
+    const auto it = std::min_element(corsairs.begin(), corsairs.end(), [&](BWAPI::Unit a, BWAPI::Unit c) {
+      return a->getDistance(home) < c->getDistance(home);
+    });
+    patrol[(*it)->getID()] = home;
+    corsairs.erase(it);
+  }
+  std::map<BWAPI::Unit, BWAPI::Unitset> interceptors;
   for (auto u : aircraft)
   {
     const bool observer = u->getType() == Protoss_Observer;
@@ -785,12 +818,24 @@ void ProtossStrategy::microAir(Runtime& rt, const BWAPI::Unitset& aircraft, int 
     auto& flight = flights_[u->getID()];
     flight.seen = frame;
     const int health = u->getHitPoints() + u->getShields();
-    bool hit = u->isUnderAttack() || u->isUnderStorm() || health < flight.health;
+    const bool attacked = u->isUnderAttack() || health < flight.health;
     flight.health = health;
     const bool fragile = observer || u->getShields() < 20;
+    bool hit = u->isUnderStorm() || (attacked && fragile);
+    bool canFightBack = false;
     for (const auto& t : threats)
-      if ((observer ? t.detector : (t.avoid || fragile)) && pos.getDistance(t.pos) <= t.reach)
-        hit = true;
+    {
+      const double d = pos.getDistance(t.pos);
+      if (observer) { if (t.detector && d <= t.reach) hit = true; continue; }
+      const bool scourge = t.unit->getType() == Zerg_Scourge;
+      if (t.unit->isFlying() && d <= 8 * 32) canFightBack = true;
+      if (scourge)
+      {
+        if (d <= 3 * 32 && u->getAirWeaponCooldown() > 0) hit = true;
+      }
+      else if ((t.avoid || fragile) && d <= t.reach) hit = true;
+    }
+    if (attacked && !canFightBack) hit = true;
 
     // Per-ship evasion every four frames. Keep healthy wingmen on their target.
     if (hit) flight.evadeUntil = frame + (fragile ? 48 : 16);
@@ -811,50 +856,79 @@ void ProtossStrategy::microAir(Runtime& rt, const BWAPI::Unitset& aircraft, int 
     }
     if (frame < flight.evadeUntil) continue;
     if (observer) { observers.push_back(u); continue; }
-    if (frame % 12 || u->isStartingAttack() || u->isAttackFrame()) continue;
+    if (u->isStartingAttack() || u->isAttackFrame()) continue;
 
-    auto crossesAA = [&](BWAPI::Position goal) {
+    auto crossesAA = [&](BWAPI::Position goal, BWAPI::Unit except = nullptr) {
       for (const auto& t : threats)
+      {
+        // A pair of approaching Scourge must not shield each other from interception.
+        if (except && except->getType() == Zerg_Scourge && t.unit->getType() == Zerg_Scourge) continue;
         if (t.avoid && (goal.getDistance(t.pos) <= t.reach ||
             pointNearSegment(t.pos.x, t.pos.y, pos.x, pos.y, goal.x, goal.y, t.reach))) return true;
+      }
       return false;
     };
+    const auto post = patrol.find(u->getID());
     BWAPI::Unit intercept = nullptr;
     double best = 1e18;
+    BWAPI::Position raidBase = BWAPI::Positions::None;
     for (auto target : targets)
     {
       const auto tp = target->getPosition();
       const auto depot = closestDepot(b, tp);
       const auto tt = target->getType();
       const bool raid = tt != Zerg_Overlord && tt != Protoss_Observer &&
-                        depot.isValid() && depot.getDistance(tp) <= 22 * 32;
+                        depot.isValid() && depot.getDistance(tp) <= 26 * 32;
+      if (raid) raidBase = depot;
       const double d = pos.getDistance(tp);
-      if (!raid && d > 10 * 32 && (!escort.isValid() || tp.getDistance(escort) > 12 * 32)) continue;
-      // Fire at an approaching Scourge from range, never fly into it.
       const bool inRange = u->isInWeaponRange(target);
-      if (!inRange && crossesAA(tp)) continue;
-      // A transport already over a mineral line outranks a fighter on the edge
-      // of the perimeter. Nearby Scourge take precedence over either.
+      const bool priority = tt == Zerg_Scourge || tt == Zerg_Guardian || tt == Zerg_Mutalisk;
+      if (!raid && !inRange && post != patrol.end() && tp.getDistance(post->second) > 12 * 32) continue;
+      if (!raid && !priority && tt != Zerg_Overlord && d > 10 * 32 &&
+          (!escort.isValid() || tp.getDistance(escort) > 12 * 32)) continue;
+      if (!inRange && crossesAA(tp, target)) continue;
       const bool transport = tt == Terran_Dropship || tt == Protoss_Shuttle;
-      double score = d;
-      if (raid) score += depot.getDistance(tp) - 10000 - (transport ? 256 : 0);
-      if (tt == Zerg_Scourge && inRange) score -= 12000;
-      if (tt == Zerg_Overlord || tt == Protoss_Observer) score += 600;
+      double score = d - (target == u->getOrderTarget() ? 4 * 32 : 0);
+      if (raid) score += depot.getDistance(tp) - 30000 - (transport ? 256 : 0);
+      if (priority) score -= 15000;
+      if (tt == Zerg_Scourge && inRange) score -= 50000;
+      if (tt == Zerg_Overlord || tt == Protoss_Observer) score += 12000;
       if (score < best) { best = score; intercept = target; }
     }
+    if (raidBase.isValid() && intercept && intercept->getType() == Zerg_Overlord) intercept = nullptr;
     if (intercept)
     {
-      if (u->getOrderTarget() != intercept && rt.allowAction(ApmPriority::Standard) && u->attack(intercept))
-        rt.commitAction();
+      if (u->getOrderTarget() != intercept) interceptors[intercept].insert(u);
     }
+    else if (raidBase.isValid()) flyTo(rt, u, raidBase, ApmPriority::Critical);
+    else if (frame % 12) continue;
+    else if (post != patrol.end()) flyTo(rt, u, post->second, ApmPriority::Standard);
     else
     {
       const auto home = closestDepot(b, pos);
-      if (escort.isValid() && !crossesAA(escort)) flyTo(rt, u, escort, ApmPriority::Micro);
+      // Sweep the edges of the enemy's approach for exposed Overlords.
+      auto hunt = BWAPI::Positions::None;
+      if (b.enemyBase.isValid() && home.isValid() && corsairs.size() >= 2)
+      {
+        const auto enemy = baseCenter(b.enemyBase);
+        const double bearing = std::atan2(double(home.y - enemy.y), double(home.x - enemy.x));
+        const double angle = bearing + ((frame / (24 * 12)) % 2 ? 0.95 : -0.95);
+        hunt = enemy + BWAPI::Position(int(16 * 32 * std::cos(angle)), int(16 * 32 * std::sin(angle)));
+        hunt.makeValid();
+      }
+      if (hunt.isValid() && !crossesAA(hunt)) flyTo(rt, u, hunt, ApmPriority::Micro);
+      else if (escort.isValid() && !crossesAA(escort)) flyTo(rt, u, escort, ApmPriority::Micro);
       else if (home.isValid() && !crossesAA(home)) flyTo(rt, u, home, ApmPriority::Micro);
       else if ((u->isMoving() || u->getOrder() == BWAPI::Orders::AttackUnit) &&
                rt.allowAction(ApmPriority::Micro) && u->stop()) rt.commitAction();
     }
+  }
+  for (auto& order : interceptors)
+  {
+    const auto type = order.first->getType();
+    const bool hunt = type == Zerg_Overlord || type == Protoss_Observer;
+    if (rt.allowAction(hunt ? ApmPriority::Micro : ApmPriority::Critical) &&
+        order.second.attack(order.first)) rt.commitAction();
   }
   if (frame % 24) return;
   for (auto it = flights_.begin(); it != flights_.end(); )

@@ -40,12 +40,73 @@ inline BWAPI::TilePosition natural(const Runtime& rt)
 
 // Give each structure to its nearest Nexus, including when two bases are
 // close enough for their ranges to overlap. The same test gates placement.
-inline bool local(const PlayerState& b, BWAPI::Position center, BWAPI::Position p)
+inline bool local(const PlayerState& b, BWAPI::Position center, BWAPI::Position p, int radius = 10)
 {
   const double distance = center.getDistance(p);
-  if (distance > 10 * 32) return false;
+  if (distance > radius * 32) return false;
   for (const auto& other : b.ownDepotPos)
     if (other != center && other.getDistance(p) <= distance) return false;
+  return true;
+}
+
+// Fastest maps can have several geysers at each Nexus. Global refinery totals
+// alone do not tell us whether a new expansion has any gas income.
+inline BWAPI::TilePosition geyserAt(const Runtime& rt, BWAPI::TilePosition base)
+{
+  const auto center = placement::baseCenter(base);
+  const int level = BWAPI::Broodwar->getGroundHeight(base.x + 1, base.y + 1) / 2;
+  auto best = BWAPI::TilePositions::None;
+  double nearest = 1e9;
+  for (auto g : BWAPI::Broodwar->getStaticGeysers())
+  {
+    if (!g || !g->exists() || g->getType() != Resource_Vespene_Geyser || g->getResources() <= 0) continue;
+    const auto tile = g->getTilePosition();
+    const double distance = center.getDistance(g->getPosition());
+    if (distance >= nearest || !tile.isValid() || !local(rt.bb(), center, g->getPosition(), 12)) continue;
+    if (BWAPI::Broodwar->getGroundHeight(tile) / 2 != level ||
+        !placement::placementReady(rt, tile, Protoss_Assimilator, true)) continue;
+    nearest = distance;
+    best = tile;
+  }
+  return best;
+}
+
+inline bool scheduleGas(Runtime& rt, DemandSet& ds, int freeMinerals)
+{
+  const auto& b = rt.bb();
+  const int total = rt.countOwn(Protoss_Assimilator, true);
+  if (total >= 6 || rt.isBuildLabelCoolingDown("ensureGas")) return false;
+  const bool extra = freeMinerals >= 1000 && b.gas * 3 < freeMinerals &&
+                     b.workers >= (total + 1) * 5 && total == b.countDone(Protoss_Assimilator);
+  int fewest = extra ? 2 : 1;
+  auto best = BWAPI::TilePositions::None;
+  const auto& units = BWAPI::Broodwar->self()->getUnits();
+  for (auto nexus : units)
+  {
+    if (!nexus || !nexus->exists() || !nexus->isCompleted() || nexus->getType() != Protoss_Nexus) continue;
+    const auto base = nexus->getTilePosition();
+    if (!base.isValid()) continue;
+    int count = 0;
+    for (auto u : units)
+      if (u && u->exists() && u->getType() == Protoss_Assimilator &&
+          local(b, nexus->getPosition(), u->getPosition(), 12)) ++count;
+    for (const auto& p : rt.pendingBuilds_)
+      if (p.type == Protoss_Assimilator && local(b, nexus->getPosition(), placement::tileToCenter(p.tile, 4, 2), 12))
+        ++count;
+    if (count >= fewest || !geyserAt(rt, base).isValid()) continue;
+    best = base;
+    fewest = count;
+    if (!count) break;
+  }
+  if (!best.isValid() || !rt.prereqsMet(Protoss_Assimilator)) return false;
+  Demand d;
+  d.kind = DemandKind::BuildStructure;
+  d.unit = Protoss_Assimilator;
+  d.base = best;
+  d.placement = BuildPlacement::Geyser;
+  d.label = "ensureGas";
+  ds.slots[ChBuild] = d;
+  ds.filled[ChBuild] = true;
   return true;
 }
 
@@ -96,30 +157,34 @@ inline bool waitingForCannons(Runtime& rt)
   return Battery(rt, base).startedCannons < 2;
 }
 
-inline void schedule(Runtime& rt, DemandSet& ds)
+// Keep the opening's original labels for the natural. A failed site at a
+// different base should only cool down requests for that particular base.
+inline std::string defenseLabel(BWAPI::UnitType type, BWAPI::TilePosition base, BWAPI::TilePosition second)
+{
+  std::string label = "naturalDefense:" + type.getName();
+  if (base != second && type != Protoss_Forge)
+    label += ":" + std::to_string(base.x) + "," + std::to_string(base.y);
+  return label;
+}
+
+inline void offerDefense(Runtime& rt, BWAPI::TilePosition base, BWAPI::TilePosition second,
+                         int target, Demand& best, int& bestCount)
 {
   const auto& b = rt.bb();
-  const auto base = natural(rt);
-  if (!base.isValid() || b.workers == 0) return;
-  const auto& current = ds.slots[ChBuild];
-  if (ds.filled[ChBuild] && (current.label == "ensureSupply" || current.label == "ensureGas")) return;
-  if (ds.filled[ChBuild] && b.threatLevel < 3 &&
-      ((current.unit == Protoss_Forge && !b.countAll(Protoss_Forge)) ||
-       (current.unit == Protoss_Gateway && rt.countOwn(Protoss_Gateway, true) < 4))) return;
-
   const Battery line(rt, base);
   const int count = static_cast<int>(line.cannons.size());
-  const int target = b.enemyAirSupplyPeak >= 2 || b.threatLevel >= 3 ? 6 : 5;
   const bool restore = !line.unpowered.empty();
-  if (count >= target && !restore) return;
+  const int priority = restore ? -1 : count;
+  if (priority >= bestCount || (count >= target && !restore)) return;
 
   // Get two guns started together. Then let the production tree spend while
   // each additional gun warps in. A second Pylon covers the opposite flank.
   if (count >= 2 && !restore &&
       (count > line.finishedCannons || (b.armySupply < 12 && b.minerals < 300))) return;
   const bool powerPending = line.poweredPylons < static_cast<int>(line.pylons.size());
-  const bool needsBackup = line.pylons.size() < 2 &&
-      (count >= 2 || rt.isBuildLabelCoolingDown("naturalDefense:Protoss_Photon_Cannon"));
+  const bool blocked = rt.isBuildLabelCoolingDown(defenseLabel(Protoss_Photon_Cannon, base, second));
+  const bool needsBackup = (line.pylons.size() < 2 && count >= 2) ||
+                           (blocked && line.pylons.size() < (target == 10 ? 3u : 2u));
   Demand d;
   if (!powerPending && (line.pylons.empty() || needsBackup || (restore && line.pylons.size() < 3)))
   {
@@ -134,13 +199,48 @@ inline void schedule(Runtime& rt, DemandSet& ds)
   else return;
 
   d.kind = DemandKind::BuildStructure;
-  d.label = "naturalDefense:" + d.unit.getName();
+  if (d.unit != Protoss_Forge) d.base = base;
+  d.label = defenseLabel(d.unit, base, second);
   if (rt.isBuildLabelCoolingDown(d.label) || !rt.prereqsMet(d.unit)) return;
-  ds.slots[ChBuild] = d;
+  best = d;
+  bestCount = priority;
+}
+
+inline void schedule(Runtime& rt, DemandSet& ds)
+{
+  const auto& b = rt.bb();
+  const auto second = natural(rt);
+  if (!second.isValid() || b.workers == 0) return;
+  const auto& current = ds.slots[ChBuild];
+  if (ds.filled[ChBuild] && current.label == "ensureSupply") return;
+  int pendingM = 0, pendingG = 0;
+  rt.pendingBuildCost(pendingM, pendingG);
+  const int freeMinerals = b.minerals - pendingM;
+  if (scheduleGas(rt, ds, freeMinerals)) return;
+  if (ds.filled[ChBuild] && current.label == "ensureGas") return;
+  if (ds.filled[ChBuild] && b.threatLevel < 3 &&
+      ((current.unit == Protoss_Forge && !b.countAll(Protoss_Forge)) ||
+       (current.unit == Protoss_Gateway && rt.countOwn(Protoss_Gateway, true) < 4))) return;
+
+  // First cover bare expansions. Let the production tree run between
+  // additional guns, especially when several bases are under construction.
+  const int target = freeMinerals >= 1000 ? 10 : (b.enemyAirSupplyPeak >= 2 || b.threatLevel >= 3 ? 6 : 5);
+  Demand best;
+  int bestCount = target;
+  offerDefense(rt, second, second, target, best, bestCount);
+  for (auto u : BWAPI::Broodwar->self()->getUnits())
+  {
+    if (!u || !u->exists() || u->getType() != Protoss_Nexus) continue;
+    const auto base = u->getTilePosition();
+    if (!base.isValid() || base == second || placement::tileDist(base, b.selfBase) < 6) continue;
+    offerDefense(rt, base, second, target, best, bestCount);
+  }
+  if (best.kind == DemandKind::None) return;
+  ds.slots[ChBuild] = best;
   ds.filled[ChBuild] = true;
 }
 
-// Score only the natural's cannon/power sites. The normal candidate loop
+// Score only expansion cannon/power sites. The normal candidate loop
 // still applies mining-lane, footprint, reservation and spawn-route checks.
 class Layout
 {
@@ -155,9 +255,10 @@ public:
   Layout(const Runtime& rt, BWAPI::TilePosition base, BWAPI::UnitType type)
     : b_(rt.bb()), center_(placement::baseCenter(base)), pylon_(type == Protoss_Pylon)
   {
-    if ((!pylon_ && type != Protoss_Photon_Cannon) || base != natural(rt)) return;
+    if ((!pylon_ && type != Protoss_Photon_Cannon) || !b_.selfBase.isValid() ||
+        placement::tileDist(base, b_.selfBase) < 6) return;
     Battery line(rt, base);
-    if (pylon_ && line.pylons.size() >= 2 && line.unpowered.empty()) return;
+    if (pylon_ && line.pylons.size() >= 3 && line.unpowered.empty()) return;
     active_ = true;
     const auto exit = placement::analyzeBaseExit(base, b_.enemyBase);
     dx_ = (exit.valid ? exit.anchorX : BWAPI::Broodwar->mapWidth() / 2.0) - center_.x / 32.0;

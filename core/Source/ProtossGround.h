@@ -27,6 +27,79 @@ inline bool lineUnit(Unit u)
   return !u->isFlying() && (t.groundWeapon() != BWAPI::WeaponTypes::None || t == Protoss_Reaver);
 }
 
+// A passing Overlord must not steer the ground wave. Stay on the same
+// contact while it remains useful, unless a closer threat takes priority.
+inline Position contact(Runtime& rt, Position center)
+{
+  Unit best = nullptr;
+  int score = 100000;
+  for (auto e : BWAPI::Broodwar->enemies())
+    if (e && !e->isDefeated())
+      for (auto u : e->getUnits())
+      {
+        if (!u || !u->exists() || u->isInvincible() || u->isStasised() || u->isFlying() ||
+            !u->getPosition().isValid() || !u->isDetected()) continue;
+        const int distance = int(center.getDistance(u->getPosition()));
+        if (distance > 18 * 32 || !rt.groundRoute_.direct(center, u->getPosition())) continue;
+        const int value = distance - (groundThreat(u) ? 5 * 32 : 0) -
+                          (rt.strikeContactId_ == u->getID() ? 4 * 32 : 0);
+        if (value < score) { best = u; score = value; }
+      }
+  rt.strikeContactId_ = best ? best->getID() : -1;
+  return best ? best->getPosition() : BWAPI::Positions::None;
+}
+
+// Only retarget ready ranged units that don't already have a shot. Allocate
+// a volley across wounded targets without pulling units out of formation.
+inline void focusFire(Runtime& rt)
+{
+  if (rt.bb().visibleEnemyPos.empty() || rt.strikePhase_ == StrikePhase::Retreat) return;
+  const int frame = BWAPI::Broodwar->getFrameCount();
+  Force targets;
+  for (auto e : BWAPI::Broodwar->enemies())
+    if (e && !e->isDefeated())
+      for (auto u : e->getUnits())
+        if (u && u->exists() && u->isDetected() && !u->isInvincible() && !u->isStasised() &&
+            u->getPosition().isValid() && groundThreat(u)) targets.push_back(u);
+  if (targets.empty()) return;
+  std::map<Unit, BWAPI::Unitset> shots;
+  std::map<Unit, int> damage;
+  for (Unit u : rt.bb().combatUnits)
+  {
+    if (!u || !u->exists() || u->isLoaded() || u->isStasised() ||
+        (u->getType() != Protoss_Dragoon && u->getType() != Protoss_Archon) ||
+        u->isAttackFrame() || u->isStartingAttack() || u->getOrder() == BWAPI::Orders::Move ||
+        u->getGroundWeaponCooldown() > 2 || u->getAirWeaponCooldown() > 2) continue;
+    const auto lock = rt.disengageUntil_.find(u->getID());
+    if (lock != rt.disengageUntil_.end() && frame < lock->second) continue;
+    if (frame - u->getLastCommandFrame() < 8 &&
+        u->getLastCommand().getType() == BWAPI::UnitCommandTypes::Move) continue;
+    const auto old = u->getOrderTarget();
+    if (old && old->exists() && !old->isStasised() && u->isInWeaponRange(old) && groundThreat(old)) continue;
+    Unit best = nullptr;
+    int score = 100000;
+    for (auto target : targets)
+    {
+      if (!u->isInWeaponRange(target)) continue;
+      const int health = target->getHitPoints() + target->getShields() - damage[target];
+      if (health <= 0) continue;
+      const auto type = target->getType();
+      const int value = health + u->getDistance(target) / 4 -
+          ((target->isSieged() || type == Protoss_Reaver || type == Protoss_High_Templar ||
+            type == Zerg_Lurker || type == Zerg_Defiler) ? 150 : 0);
+      if (value < score) { score = value; best = target; }
+    }
+    if (!best || best == old || shots[best].size() >= 12) continue;
+    shots[best].insert(u);
+    damage[best] += u->getType().groundWeapon().damageAmount();
+  }
+  for (auto& volley : shots)
+  {
+    if (!rt.allowAction(ApmPriority::Standard)) break;
+    if (volley.second.attack(volley.first)) rt.commitAction();
+  }
+}
+
 // Reserve real ground fighters before forming either the launch or reinforcement wave.
 // Keep the same fighters whenever possible; casters and aircraft cannot fill the quota.
 inline Force takeGuard(Runtime& rt, Force& field, Position goal, double quota)
@@ -189,14 +262,14 @@ inline void disengage(Runtime& rt)
   auto& cooldown = rt.disengageUntil_;
   // After breaking contact, allow a volley or a regroup order before stepping back again.
   for (auto it = cooldown.begin(); it != cooldown.end(); )
-    if (it->second + 18 <= frame) it = cooldown.erase(it); else ++it;
+    if (it->second + 60 <= frame) it = cooldown.erase(it); else ++it;
   const auto& b = rt.bb();
   if (b.combatUnits.empty() || b.visibleEnemyPos.empty()) return;
   Force enemies, cannons, allies;
   for (auto e : BWAPI::Broodwar->enemies())
     if (e && !e->isDefeated())
       for (auto u : e->getUnits())
-        if (u && u->exists() && u->getPosition().isValid() && groundThreat(u)) enemies.push_back(u);
+        if (u && u->exists() && !u->isStasised() && u->getPosition().isValid() && groundThreat(u)) enemies.push_back(u);
   if (enemies.empty()) return;
   for (auto ally : BWAPI::Broodwar->allies())
     if (ally && ally != BWAPI::Broodwar->self() && !ally->isDefeated() && !ally->isObserver())
@@ -258,13 +331,19 @@ inline void disengage(Runtime& rt)
       if (dist <= 6 * 32) friendly += 3;
       if (dist < nearest) { nearest = dist; cover = cannon->getPosition(); }
     }
-    if (exposed.empty() || hostile < 2 || (hostile <= friendly * 1.2 &&
-        !(surrounded && hostile >= friendly * 0.65))) continue;
+    if (exposed.empty() || hostile < 2 || (hostile <= friendly * 1.35 &&
+        !(surrounded && hostile >= friendly * 0.9))) continue;
     Position step = escapeStep(center, cover, threats);
     if (!step.isValid()) continue;
     BWAPI::Unitset group;
     for (auto u : exposed)
     {
+      // Do not trade a ready volley for a move order, or pull healthy
+      // Zealots off their melee targets while they screen the Dragoons.
+      const auto enemy = u->getOrderTarget();
+      if (enemy && enemy->exists() && !enemy->isStasised() && u->isInWeaponRange(enemy) &&
+          !u->isUnderStorm() && u->getShields() > 10 &&
+          (u->getType() == Protoss_Zealot || u->getGroundWeaponCooldown() <= 4)) continue;
       if (u->getDistance(step) >= 2 * 32) group.insert(u);
       if (group.size() == 12) break;
     }
